@@ -1130,7 +1130,7 @@ export default function TemplateBuilderForm() {
                 : 0.01,
             decimal_places: Number(tpl.decimal_places) || 4,
             columns: [
-              { id: "point_number", label: "Sl.No.", type: "nominal", width: "8%" },
+              { id: "point_number", label: "Sl.No.", type: "sl_no", width: "8%" },
               { id: "description", label: "Description", type: "text", width: "22%" },
               { id: "nominal", label: "Std. Spec", type: "nominal", width: "20%" },
               { id: "reading", label: "Actual Reading", type: "reading", width: "20%" },

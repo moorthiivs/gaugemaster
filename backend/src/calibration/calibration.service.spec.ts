@@ -307,6 +307,122 @@ describe('CalibrationService', () => {
     expect(result.verdict_override_reason).toBe('Accepted under customer concession MRB-101');
   });
 
+  it('preserves manual verdict override when is_verdict_manually_overridden is true', async () => {
+    const dto: any = {
+      instrument_id: 'inst-1',
+      calibration_date: '2026-10-01',
+      created_by: 'user-1',
+      companyId: 'comp-1',
+      verdict: 'PASS',
+      is_verdict_manually_overridden: true,
+      verdict_override_reason: 'Accepted with customer concession',
+      is_canvas_template: true,
+      layout_blocks: [
+        {
+          id: 'tbl-1',
+          type: 'table_grid',
+          tolerance: 0.005,
+          columns: [
+            { id: 'nominal', type: 'nominal', label: 'Nominal' },
+            { id: 'reading', type: 'reading', label: 'Reading' },
+            { id: 'status', type: 'status', role: 'JUDGEMENT', label: 'Judgement' },
+          ],
+          rows: [{ nominal: 10, reading: 10.05, status: 'FAIL' }],
+        },
+      ],
+    };
+
+    const result = await service.create(dto);
+    expect(result.calculated_verdict).toBe('FAIL');
+    expect(result.verdict).toBe('PASS');
+    expect(result.is_verdict_overridden).toBe(true);
+  });
+
+  it('computes PASS for Plunger Dial canvas when Evaluation Summary is PASS despite stale sl_no limits and client FAIL verdict', async () => {
+    const dto: any = {
+      instrument_id: 'inst-1',
+      calibration_date: '2026-10-01',
+      created_by: 'user-1',
+      companyId: 'comp-1',
+      verdict: 'FAIL',
+      calculated_verdict: 'FAIL',
+      is_verdict_overridden: false,
+      is_canvas_template: true,
+      layout_blocks: [
+        {
+          id: 'cw_tbl',
+          type: 'table_grid',
+          tableKey: 't1',
+          title: 'Clock wise Direction',
+          tolerance: 0.005,
+          decimal_places: 3,
+          columns: [
+            { id: 'sl_no', label: 'Parameter / Sl no', type: 'nominal' },
+            { id: 'nominal', label: 'Nominal Value', type: 'nominal' },
+            { id: 'reading', label: 'DRO / Height Master Reading', type: 'reading' },
+            { id: 'error', label: 'Error', type: 'formula', formula: 'reading - nominal' },
+          ],
+          rows: [
+            { sl_no: 1, nominal: '0.000', reading: '0.000', lower_limit: 0.995, upper_limit: 1.005, status: 'FAIL' },
+            { sl_no: 2, nominal: '0.010', reading: '0.010', lower_limit: 1.995, upper_limit: 2.005, status: 'FAIL' },
+          ],
+        },
+        {
+          id: 'ccw_tbl',
+          type: 'table_grid',
+          tableKey: 't2',
+          title: 'Counter Clockwise Direction',
+          tolerance: 0.005,
+          decimal_places: 3,
+          columns: [
+            { id: 'sl_no', label: 'Parameter / Sl no', type: 'nominal' },
+            { id: 'nominal', label: 'Nominal Value', type: 'nominal' },
+            { id: 'reading', label: 'DRO / Height Master Reading', type: 'reading' },
+            { id: 'error', label: 'Error', type: 'formula', formula: 'reading - nominal' },
+          ],
+          rows: [
+            { sl_no: 1, nominal: '0.000', reading: '0.000', lower_limit: 0.995, upper_limit: 1.005, status: 'FAIL' },
+            { sl_no: 2, nominal: '0.010', reading: '0.010', lower_limit: 1.995, upper_limit: 2.005, status: 'FAIL' },
+          ],
+        },
+        {
+          id: 'summary_tbl',
+          type: 'table_grid',
+          tableKey: 't3',
+          title: 'Evaluation Summary & Limits of Error (IS 2092:1983)',
+          tolerance: 0.01,
+          decimal_places: 3,
+          columns: [
+            { id: 'parameter', label: 'Parameter', type: 'text' },
+            { id: 'limit_of_error', label: 'Limit Of Error', type: 'nominal' },
+            { id: 'observed_error', label: 'Observed Error', type: 'reading' },
+            {
+              id: 'judgement',
+              label: 'Judgement',
+              type: 'status',
+              role: 'JUDGEMENT',
+              formula: 'IF(observed_error <= limit_of_error, "PASS", "FAIL")',
+            },
+          ],
+          rows: [
+            { parameter: 'Sensitivity 0.002Dial', limit_of_error: '0.001', observed_error: '0.000', judgement: 'PASS' },
+            {
+              parameter: 'Total Error',
+              limit_of_error: '0.010',
+              observed_error: '0.000',
+              judgement: 'PASS',
+              cellFormulas: { observed_error: '=MAX(t1.error) + MAX(t2.error)' },
+            },
+          ],
+        },
+      ],
+    };
+
+    const result = await service.create(dto);
+    expect(result.calculated_verdict).toBe('PASS');
+    expect(result.verdict).toBe('PASS');
+  });
+
   describe('revertStage', () => {
     it('should revert a rejected calibration back to Pending Review and restore instrument stage with audit log', async () => {
       const mockRecord: any = {

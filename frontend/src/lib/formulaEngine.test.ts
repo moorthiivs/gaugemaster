@@ -17,6 +17,8 @@ import {
   buildGlobalTablesContext,
   evaluateAllCanvasBlocks,
   resolveCrossTableReference,
+  tableHasJudgementColumn,
+  isReferenceOnlyTable,
 } from "./formulaEngine.js";
 
 function runTests() {
@@ -830,6 +832,108 @@ function runTests() {
   console.log(`[PERF] 100 keystrokes executed in ${totalMs.toFixed(2)}ms (Avg ${avgMsPerKey.toFixed(3)}ms per keypress)`);
   assert(avgMsPerKey < 10.0, `Average keystroke re-evaluation time (${avgMsPerKey.toFixed(3)}ms) is well under 10ms (Budget: 16.6ms for 60fps)`);
   assert(parseFloat(benchT3.rows[14].observed_error) > 0, `Table 3 avg(t1.error) reactive calculation is valid: ${benchT3.rows[14].observed_error}`);
+
+  // === TEST SUITE: Sl.No. mistyped as nominal & Reference/Judgement table helpers ===
+  console.log("\n=== Running Plunger Dial Sl.No. & Table Role Regression Tests ===");
+  const plungerBlocks = [
+    {
+      id: "blk_cw",
+      type: "table_grid",
+      tableKey: "t1",
+      title: "Clock wise Direction",
+      tolerance: 0.005,
+      decimal_places: 3,
+      columns: [
+        { id: "sl_no", label: "Parameter / Sl no", type: "nominal" },
+        { id: "nominal", label: "Nominal Value", type: "nominal" },
+        { id: "reading", label: "DRO / Height Master Reading", type: "reading" },
+        { id: "error", label: "Error", type: "formula", formula: "reading - nominal" }
+      ],
+      rows: [
+        { sl_no: 1, nominal: "0.000", reading: "0.000", lower_limit: 0.995, upper_limit: 1.005 },
+        { sl_no: 2, nominal: "0.010", reading: "0.010", lower_limit: 1.995, upper_limit: 2.005 },
+        { sl_no: 10, nominal: "0.090", reading: "", lower_limit: 9.995, upper_limit: 10.005 }
+      ]
+    },
+    {
+      id: "blk_ccw",
+      type: "table_grid",
+      tableKey: "t2",
+      title: "Counter Clockwise Direction",
+      tolerance: 0.005,
+      decimal_places: 3,
+      columns: [
+        { id: "sl_no", label: "Parameter / Sl no", type: "nominal" },
+        { id: "nominal", label: "Nominal Value", type: "nominal" },
+        { id: "reading", label: "DRO / Height Master Reading", type: "reading" },
+        { id: "error", label: "Error", type: "formula", formula: "reading - nominal" }
+      ],
+      rows: [
+        { sl_no: 1, nominal: "0.000", reading: "0.000", lower_limit: 0.995, upper_limit: 1.005 },
+        { sl_no: 2, nominal: "0.010", reading: "0.010", lower_limit: 1.995, upper_limit: 2.005 }
+      ]
+    },
+    {
+      id: "blk_summary",
+      type: "table_grid",
+      tableKey: "t3",
+      title: "Evaluation Summary & Limits of Error (IS 2092:1983)",
+      tolerance: 0.01,
+      decimal_places: 3,
+      columns: [
+        { id: "parameter", label: "Parameter", type: "text" },
+        { id: "limit_of_error", label: "Limit Of Error", type: "nominal" },
+        { id: "observed_error", label: "Observed Error", type: "reading" },
+        { id: "judgement", label: "Judgement", type: "status" }
+      ],
+      rows: [
+        {
+          parameter: "Total Error",
+          limit_of_error: "0.010",
+          observed_error: "-",
+          judgement: "PASS",
+          cellFormulas: { observed_error: "=MAX(t1.error) + MAX(t2.error)" }
+        }
+      ]
+    },
+    {
+      id: "blk_ref",
+      type: "table_grid",
+      title: "Limits of Error (IS 2092:1983 Reference)",
+      isReference: true,
+      columns: [
+        { id: "req", label: "Requirement", type: "text" },
+        { id: "dial_002", label: "0.002 Dial Gauge", type: "text" }
+      ],
+      rows: [{ req: "Repeatability", dial_002: "0.002" }]
+    }
+  ];
+
+  evaluateAllCanvasBlocks(plungerBlocks, { forceFull: true });
+  assert(
+    plungerBlocks[0].columns[0].type === "sl_no" && plungerBlocks[1].columns[0].type === "sl_no",
+    "sl_no columns mistyped as 'nominal' are normalized to 'sl_no'"
+  );
+  assert(
+    Math.abs(parseFloat(String(plungerBlocks[0].rows[1].error))) < 1e-6,
+    `CW row 2 error computes reading-nominal=0.000 (not reading-sl_no), got ${plungerBlocks[0].rows[1].error}`
+  );
+  assert(
+    plungerBlocks[0].rows[1].status !== "FAIL",
+    `CW row 2 does NOT fail against stale lower_limit=1.995/upper_limit=2.005, got status=${plungerBlocks[0].rows[1].status}`
+  );
+  assert(
+    !tableHasJudgementColumn(plungerBlocks[0]) && !isReferenceOnlyTable(plungerBlocks[0]),
+    "Direction table has no judgement column and is not a reference table"
+  );
+  assert(
+    tableHasJudgementColumn(plungerBlocks[2]) && !isReferenceOnlyTable(plungerBlocks[2]),
+    "Evaluation Summary table has judgement column and is not excluded as a reference table"
+  );
+  assert(
+    isReferenceOnlyTable(plungerBlocks[3]),
+    "IS 2092 Reference table is identified as reference-only"
+  );
 
   console.log(`\n=== FINAL FORMULA ENGINE TEST RESULT: ${passed} PASSED, ${failed} FAILED ===`);
   if (failed > 0) process.exit(1);

@@ -44,6 +44,7 @@ import { format, addMonths, parseISO } from "date-fns";
 import { cn, getRoleName } from "@/lib/utils";
 import { computeNextDueDate, parseFrequencyMonths } from "@/lib/dateUtils";
 import { getStatusVerdict } from "@/lib/statusVerdict";
+import { tableHasJudgementColumn, isReferenceOnlyTable } from "@/lib/formulaEngine";
 
 const STEPS = [
   "Select Instrument",
@@ -3143,8 +3144,12 @@ export default function CalibrationWizard() {
 
     if (wizardIsCanvas && wizardLayoutBlocks.length > 0) {
       const allTables = getAllCanvasTables(wizardLayoutBlocks);
+      const nonRefTables = allTables.filter((tbl) => !isReferenceOnlyTable(tbl));
+      const judgementTables = nonRefTables.filter((tbl) => tableHasJudgementColumn(tbl));
+      const tablesToEvaluate = judgementTables.length > 0 ? judgementTables : nonRefTables;
+
       const nonMergedRows: any[] = [];
-      allTables.forEach((tbl) => {
+      tablesToEvaluate.forEach((tbl) => {
         if (Array.isArray(tbl.rows)) {
           tbl.rows.forEach((r: any) => {
             if (!r.is_merged && !r.isMerged) {
@@ -3159,25 +3164,19 @@ export default function CalibrationWizard() {
           const rawStatus = String(
             r.status || r.judgement || r.result || r.verdict || r.decision || r.acceptance || ""
           ).trim().toUpperCase();
+          const normalizedStatus = getStatusVerdict(rawStatus);
 
-          if (rawStatus === "FAIL" || rawStatus === "REJECT" || rawStatus === "NG" || rawStatus === "NOT OK") {
+          if (normalizedStatus === "fail") {
             failPts++;
-            totalPts++;
-          } else if (
-            rawStatus === "PASS" ||
-            rawStatus === "OK" ||
-            rawStatus === "ACCEPT" ||
-            rawStatus === "ACCEPTED" ||
-            rawStatus === "NORMAL" ||
-            (rawStatus !== "" && !rawStatus.includes("FAIL") && !rawStatus.includes("NOT") && !rawStatus.includes("REJECT") && !rawStatus.includes("NG"))
-          ) {
-            passPts++;
             totalPts++;
           } else if (rawStatus === "CONDITIONAL" || rawStatus === "HOLD" || rawStatus === "DERATED") {
             condPts++;
             totalPts++;
-          } else if (typeof r.reading === "number" && typeof r.nominal === "number") {
-            // Fallback numeric tolerance check if no explicit status text column
+          } else if (normalizedStatus === "pass" || rawStatus === "ACCEPTED") {
+            passPts++;
+            totalPts++;
+          } else if (judgementTables.length === 0 && typeof r.reading === "number" && typeof r.nominal === "number") {
+            // Fallback numeric tolerance check only when no Judgement column exists anywhere on the canvas
             const tol = typeof r.tolerance === "number" ? r.tolerance : 0;
             const dev = Math.abs(r.reading - r.nominal);
             totalPts++;
@@ -3395,6 +3394,7 @@ export default function CalibrationWizard() {
           ...(wizardStandardColumnConfigs || {}),
           is_verdict_manually_overridden: isVerdictManuallyOverridden,
         },
+        is_verdict_overridden: isVerdictManuallyOverridden,
         is_verdict_manually_overridden: isVerdictManuallyOverridden,
         column_order: wizardColumnOrder,
         hidden_columns: wizardHiddenColumns,
