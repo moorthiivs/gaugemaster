@@ -148,6 +148,10 @@ export class CreateCalibrationDto {
   is_verdict_overridden?: boolean;
 
   @IsOptional()
+  @IsBoolean()
+  is_verdict_manually_overridden?: boolean;
+
+  @IsOptional()
   @IsString()
   verdict_override_reason?: string;
 

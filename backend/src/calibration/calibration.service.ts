@@ -924,6 +924,7 @@ export class CalibrationService implements OnModuleInit {
       // Check for explicit manual verdict override (Phase 6)
       const isOverridden =
         dto.is_verdict_overridden === true ||
+        (dto as any).is_verdict_manually_overridden === true ||
         dto.standard_columns_config?.is_verdict_manually_overridden === true;
       const overrideReason =
         dto.verdict_override_reason ||
@@ -2037,7 +2038,9 @@ export class CalibrationService implements OnModuleInit {
         existing.layout_blocks = dto.layout_blocks;
       }
     }
-    if (dto.calculated_verdict !== undefined) existing.calculated_verdict = dto.calculated_verdict;
+    if (dto.calculated_verdict !== undefined && dto.layout_blocks === undefined) {
+      existing.calculated_verdict = dto.calculated_verdict;
+    }
     if (dto.is_verdict_overridden !== undefined) existing.is_verdict_overridden = dto.is_verdict_overridden;
     if (dto.verdict_override_reason !== undefined) existing.verdict_override_reason = dto.verdict_override_reason;
     if (dto.template_version_id !== undefined) existing.template_version_id = dto.template_version_id;
@@ -2064,6 +2067,7 @@ export class CalibrationService implements OnModuleInit {
 
     const isOverridden =
       dto.is_verdict_overridden === true ||
+      (dto as any).is_verdict_manually_overridden === true ||
       existing.is_verdict_overridden === true ||
       dto.standard_columns_config?.is_verdict_manually_overridden === true ||
       existing.standard_columns_config?.is_verdict_manually_overridden === true;
