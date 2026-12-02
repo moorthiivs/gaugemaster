@@ -8,6 +8,7 @@ import {
   isBlankValue,
   validateFormulaSyntax,
   validateTemplateBlockFormulas,
+  recalculateCalibrationLayoutBlocks,
 } from './formula-engine.util';
 
 describe('Authoritative Metrology & Formula Engine (Backend)', () => {
@@ -337,6 +338,182 @@ describe('Authoritative Metrology & Formula Engine (Backend)', () => {
       expect(check.valid).toBe(false);
       expect(check.errors.length).toBeGreaterThan(0);
       expect(check.errors[0]).toContain('Dimensions Column "Error" formula');
+    });
+  });
+
+  describe('Plunger Dial & Sl.No. Limit Corruption Regressions', () => {
+    it('ignores sl_no column mistyped as nominal and discards stale sl_no±tol limits when explicit nominal exists', () => {
+      const row = {
+        sl_no: 2,
+        nominal: '0.010',
+        reading: '0.010',
+        tolerance: 0.005,
+        lower_limit: 1.995,
+        upper_limit: 2.005,
+      };
+      const cols = [
+        { id: 'sl_no', label: 'Parameter / Sl no', type: 'nominal' },
+        { id: 'nominal', label: 'Nominal Value', type: 'nominal' },
+        { id: 'reading', label: 'DRO / Height Master Reading', type: 'reading' },
+        { id: 'error', label: 'Error', type: 'formula', formula: 'reading - nominal' },
+      ];
+      const ctx = buildRowEvaluationContext(row, cols, 0.005, 3);
+      expect(ctx.nom).toBeCloseTo(0.01, 6);
+      expect(ctx.lowerLimit).toBeCloseTo(0.005, 6);
+      expect(ctx.upperLimit).toBeCloseTo(0.015, 6);
+
+      const errVal = evaluateRowMetrology('reading - nominal', row, 0.005, 3, cols);
+      expect(Number(errVal)).toBeCloseTo(0, 6);
+
+      const statusVal = evaluateRowMetrology(
+        'IF(actual >= lower_limit && actual <= upper_limit, "PASS", "FAIL")',
+        row,
+        0.005,
+        3,
+        cols,
+      );
+      expect(statusVal).toBe('PASS');
+    });
+
+    it('preserves explicit row lower_limit/upper_limit when no explicit nominal or spec exists (rowInSpec)', () => {
+      const cols = [
+        { id: 'actual_dimension', label: 'Actual Dimension', type: 'reading' },
+      ];
+      const inSpec = evaluateRowMetrology(
+        'IF(actual >= lower_limit && actual <= upper_limit, "PASS", "FAIL")',
+        { lower_limit: 35.015, upper_limit: 35.025, actual_dimension: 35.020 },
+        0,
+        3,
+        cols,
+      );
+      const outSpec = evaluateRowMetrology(
+        'IF(actual >= lower_limit && actual <= upper_limit, "PASS", "FAIL")',
+        { lower_limit: 35.015, upper_limit: 35.025, actual_dimension: 35.030 },
+        0,
+        3,
+        cols,
+      );
+      expect(inSpec).toBe('PASS');
+      expect(outSpec).toBe('FAIL');
+    });
+
+    it('recalculateCalibrationLayoutBlocks passes Plunger Dial when Summary Judgement is PASS even with stale direction limits and reference tables', () => {
+      const blocks = [
+        {
+          id: 'cw_dir',
+          type: 'table_grid',
+          tableKey: 't1',
+          title: 'Clock wise Direction',
+          tolerance: 0.005,
+          decimal_places: 3,
+          columns: [
+            { id: 'sl_no', label: 'Parameter / Sl no', type: 'nominal' },
+            { id: 'nominal', label: 'Nominal Value', type: 'nominal' },
+            { id: 'reading', label: 'DRO / Height Master Reading', type: 'reading' },
+            { id: 'error', label: 'Error', type: 'formula', formula: 'reading - nominal' },
+          ],
+          rows: [
+            { sl_no: 1, nominal: '0.000', reading: '0.000', lower_limit: 0.995, upper_limit: 1.005, status: 'FAIL' },
+            { sl_no: 2, nominal: '0.010', reading: '0.010', lower_limit: 1.995, upper_limit: 2.005, status: 'FAIL' },
+            { sl_no: 10, nominal: '0.090', reading: '-', lower_limit: 9.995, upper_limit: 10.005, status: 'FAIL' },
+          ],
+        },
+        {
+          id: 'ccw_dir',
+          type: 'table_grid',
+          tableKey: 't2',
+          title: 'Counter Clockwise Direction',
+          tolerance: 0.005,
+          decimal_places: 3,
+          columns: [
+            { id: 'sl_no', label: 'Parameter / Sl no', type: 'nominal' },
+            { id: 'nominal', label: 'Nominal Value', type: 'nominal' },
+            { id: 'reading', label: 'DRO / Height Master Reading', type: 'reading' },
+            { id: 'error', label: 'Error', type: 'formula', formula: 'reading - nominal' },
+          ],
+          rows: [
+            { sl_no: 1, nominal: '0.000', reading: '0.000', lower_limit: 0.995, upper_limit: 1.005, status: 'FAIL' },
+            { sl_no: 2, nominal: '0.010', reading: '0.010', lower_limit: 1.995, upper_limit: 2.005, status: 'FAIL' },
+          ],
+        },
+        {
+          id: 'eval_summary',
+          type: 'table_grid',
+          tableKey: 't3',
+          title: 'Evaluation Summary & Limits of Error (IS 2092:1983)',
+          tolerance: 0.01,
+          decimal_places: 3,
+          columns: [
+            { id: 'parameter', label: 'Parameter', type: 'text' },
+            { id: 'limit_of_error', label: 'Limit Of Error', type: 'nominal' },
+            { id: 'observed_error', label: 'Observed Error', type: 'reading' },
+            {
+              id: 'judgement',
+              label: 'Judgement',
+              type: 'status',
+              role: 'JUDGEMENT',
+              formula: 'IF(observed_error <= limit_of_error, "PASS", "FAIL")',
+            },
+          ],
+          rows: [
+            { parameter: 'Sensitivity 0.002Dial', limit_of_error: '0.001', observed_error: '0.000', judgement: 'PASS' },
+            { parameter: 'Repeatability', limit_of_error: '0.002', observed_error: '0.000', judgement: 'PASS' },
+            {
+              parameter: 'Total Error',
+              limit_of_error: '0.010',
+              observed_error: '0.000',
+              judgement: 'PASS',
+              cellFormulas: { observed_error: '=MAX(t1.error) + MAX(t2.error)' },
+            },
+          ],
+        },
+        {
+          id: 'ref_limits',
+          type: 'table_grid',
+          title: 'Limits of Error (IS 2092:1983 Reference)',
+          isReference: true,
+          columns: [
+            { id: 'requirement', label: 'Requirement', type: 'text' },
+            { id: 'dial_002', label: '0.002 Dial Gauge', type: 'text' },
+          ],
+          rows: [{ requirement: 'Sensitivity', dial_002: '0.001' }],
+        },
+      ];
+
+      const res = recalculateCalibrationLayoutBlocks(blocks);
+      expect(res.overallVerdict).toBe('PASS');
+      expect(res.failCount).toBe(0);
+      expect(res.passCount).toBe(3);
+      expect(res.layoutBlocks[0].columns[0].type).toBe('sl_no');
+      expect(res.layoutBlocks[0].rows[1].status).toBeUndefined();
+      expect(res.layoutBlocks[0].rows[1].lower_limit).toBeCloseTo(0.005, 6);
+      expect(res.layoutBlocks[0].rows[1].upper_limit).toBeCloseTo(0.015, 6);
+      expect(Number(res.layoutBlocks[2].rows[2].observed_error)).toBeCloseTo(0, 6);
+    });
+
+    it('still evaluates legacy tables without Judgement columns via numeric limits', () => {
+      const legacyBlocks = [
+        {
+          id: 'legacy_tbl',
+          type: 'table_grid',
+          title: 'Legacy Calibration Points',
+          tolerance: 0.005,
+          decimal_places: 3,
+          columns: [
+            { id: 'sl_no', label: 'Sl.No.', type: 'sl_no' },
+            { id: 'nominal', label: 'Nominal', type: 'nominal' },
+            { id: 'reading', label: 'Reading', type: 'reading' },
+          ],
+          rows: [
+            { sl_no: 1, nominal: 0.010, reading: 0.010 },
+            { sl_no: 2, nominal: 0.020, reading: 0.028 },
+          ],
+        },
+      ];
+      const res = recalculateCalibrationLayoutBlocks(legacyBlocks);
+      expect(res.overallVerdict).toBe('FAIL');
+      expect(res.failCount).toBe(1);
+      expect(res.passCount).toBe(1);
     });
   });
 });

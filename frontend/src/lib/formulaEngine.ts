@@ -2398,10 +2398,23 @@ export function buildRowContext(
     upperTol = rowColTol;
   }
 
-  if (lowerTol === undefined && !isNaN(existingLowerLimit) && !isMaxLimit && !isMinLimit) {
+  const hasExplicitNominal =
+    rawNomCandidate !== undefined &&
+    rawNomCandidate !== null &&
+    String(rawNomCandidate).trim() !== "" &&
+    !isNaN(parseFloat(String(rawNomCandidate)));
+  const canUseExistingExplicitLimits =
+    !isMaxLimit &&
+    !isMinLimit &&
+    !isNaN(existingLowerLimit) &&
+    !isNaN(existingUpperLimit) &&
+    !hasExplicitNominal &&
+    !parsedSpecResult?.isValid;
+
+  if (lowerTol === undefined && canUseExistingExplicitLimits) {
     lowerTol = existingLowerLimit - nom;
   }
-  if (upperTol === undefined && !isNaN(existingUpperLimit) && !isMaxLimit && !isMinLimit) {
+  if (upperTol === undefined && canUseExistingExplicitLimits) {
     upperTol = existingUpperLimit - nom;
   }
 
@@ -2419,10 +2432,14 @@ export function buildRowContext(
 
   const lowerLimit = isMaxLimit
     ? (parsedSpecResult?.lowerLimit ?? 0)
-    : (!isNaN(existingLowerLimit) ? existingLowerLimit : (nom + lowerTol));
+    : isMinLimit
+      ? (parsedSpecResult?.lowerLimit ?? nom)
+      : (canUseExistingExplicitLimits ? existingLowerLimit : (nom + lowerTol));
   const upperLimit = isMaxLimit
     ? (parsedSpecResult?.upperLimit ?? upperTol)
-    : (!isNaN(existingUpperLimit) ? existingUpperLimit : (nom + upperTol));
+    : isMinLimit
+      ? (parsedSpecResult?.upperLimit ?? Infinity)
+      : (canUseExistingExplicitLimits ? existingUpperLimit : (nom + upperTol));
   const tolerance = isMaxLimit
     ? (parsedSpecResult?.upperTolerance ?? upperTol)
     : (rowColTol !== undefined
@@ -3940,11 +3957,62 @@ export interface EvaluateCanvasBlocksOptions {
  * resolving cross-table references, auto-assigning table keys, and updating all formula cells.
  * Highly optimized with targeted dependency skipping so keystroke edits execute in <0.5ms.
  */
+export function tableHasJudgementColumn(tbl: any): boolean {
+  const cols = Array.isArray(tbl?.columns) ? tbl.columns : [];
+  return cols.some((c: any) => {
+    const type = String(c?.type || "").toLowerCase();
+    const role = String(c?.role || "").toUpperCase();
+    const id = String(c?.id || "").toLowerCase();
+    const label = String(c?.label || "").toLowerCase();
+    return (
+      type === "status" ||
+      role === "JUDGEMENT" ||
+      /^(status|judgement|judgment|verdict|decision|result|acceptance)$/.test(id) ||
+      /judgement|judgment|verdict|status|acceptance/.test(label)
+    );
+  });
+}
+
+export function isReferenceOnlyTable(tbl: any): boolean {
+  if (!tbl) return false;
+  if (tbl.isReference === true || tbl.is_reference === true) return true;
+  const tableType = String(tbl.tableType || tbl.table_type || tbl.type || "").toLowerCase();
+  if (tableType === "reference") return true;
+  if (tableHasJudgementColumn(tbl)) return false;
+  const title = String(tbl.title || tbl.blockTitle || tbl.name || "").toLowerCase();
+  return /allowable|acceptance\s*criteria|permissible|\breference\b/.test(title);
+}
+
+function normalizeCanvasPointNoColumns(blocks: any[]): void {
+  const visit = (item: any) => {
+    if (!item || typeof item !== "object") return;
+    const cols = Array.isArray(item.columns)
+      ? item.columns
+      : Array.isArray(item.tableData?.columns)
+        ? item.tableData.columns
+        : null;
+    if (cols) {
+      for (const col of cols) {
+        if (col && isPointNoCol(col) && String(col.type || "").toLowerCase() === "nominal") {
+          col.type = "sl_no";
+        }
+      }
+    }
+    if (Array.isArray(item.tables)) item.tables.forEach(visit);
+    if (Array.isArray(item.sections)) item.sections.forEach(visit);
+    if (Array.isArray(item.children)) item.children.forEach(visit);
+  };
+  blocks.forEach(visit);
+}
+
 export function evaluateAllCanvasBlocks(
   blocks: any[],
   options: EvaluateCanvasBlocksOptions = {}
 ): any[] {
   if (!Array.isArray(blocks) || blocks.length === 0) return blocks;
+
+  // 0. Repair legacy Point No./Sl. No. columns mistyped as "nominal"
+  normalizeCanvasPointNoColumns(blocks);
 
   // 1. Ensure all tables have valid table keys
   ensureTableKeys(blocks);

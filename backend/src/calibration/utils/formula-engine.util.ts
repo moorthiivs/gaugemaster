@@ -1039,6 +1039,46 @@ export interface RowEvaluationContext {
   isMinLimit: boolean;
 }
 
+export function isPointNoCol(col: any): boolean {
+  return Boolean(
+    col &&
+      (col.id === 'point_number' ||
+        col.id === 'sl_no' ||
+        col.id === 'slno' ||
+        col.id === 'sr_no' ||
+        col.id === 'item_no' ||
+        col.id === 'sino' ||
+        col.type === 'sl_no' ||
+        /^(sl|sr|item)[\._\s]*no/i.test(col.label || '')),
+  );
+}
+
+export function tableHasJudgementColumn(columns: any[] = []): boolean {
+  return (
+    Array.isArray(columns) &&
+    columns.some(
+      (c: any) =>
+        c &&
+        (c.type === 'status' ||
+          c.role === 'JUDGEMENT' ||
+          /judg|verdict|status|decision/i.test(c.id || '') ||
+          /judg|verdict|status/i.test(c.label || '')),
+    )
+  );
+}
+
+export function isReferenceOnlyTable(table: any, columns: any[] = []): boolean {
+  if (!table || typeof table !== 'object') return false;
+  if (table.isReference || table.tableType === 'reference') return true;
+  if (!tableHasJudgementColumn(columns)) {
+    const title = String(table.title || '');
+    if (/allowable|acceptance\s*criteria|permissible|\breference\b/i.test(title)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function buildRowEvaluationContext(
   row: any,
   columns: any[] = [],
@@ -1056,12 +1096,36 @@ export function buildRowEvaluationContext(
     row.required_dimension ||
     '';
 
+  const nomCol = columns.find(
+    (c) =>
+      c &&
+      !isPointNoCol(c) &&
+      (c.id === 'nominal' ||
+        c.id === 'nominal_value' ||
+        c.id === 'std_spec' ||
+        c.id === 'std_value' ||
+        c.id === 'spec' ||
+        c.type === 'nominal' ||
+        c.role === 'SPECIFICATION' ||
+        c.role === 'NOMINAL'),
+  );
+
   const rawNomCandidate =
-    row.nominal_value !== undefined && row.nominal_value !== null && String(row.nominal_value).trim() !== ''
+    nomCol && row[nomCol.id] !== undefined && row[nomCol.id] !== null && String(row[nomCol.id]).trim() !== ''
+      ? row[nomCol.id]
+      : row.nominal_value !== undefined && row.nominal_value !== null && String(row.nominal_value).trim() !== ''
       ? row.nominal_value
       : row.nominal !== undefined && row.nominal !== null && String(row.nominal).trim() !== '' && row.nominal !== 0 && row.nominal !== '0'
       ? row.nominal
-      : row.nom ?? row.std_spec ?? row.std_value ?? row.nominal;
+      : row.nom !== undefined && row.nom !== null && String(row.nom).trim() !== '' && row.nom !== 0 && row.nom !== '0'
+      ? row.nom
+      : row.nominal;
+
+  const hasExplicitNominal =
+    rawNomCandidate !== undefined &&
+    rawNomCandidate !== null &&
+    String(rawNomCandidate).trim() !== '' &&
+    !isNaN(parseFloat(String(rawNomCandidate)));
 
   let nom = typeof rawNomCandidate === 'number' ? rawNomCandidate : parseFloat(String(rawNomCandidate)) || 0;
   let lowerTol: number | undefined =
@@ -1085,7 +1149,7 @@ export function buildRowEvaluationContext(
     const parsed = parseSpecification(specText, row.unit || 'mm', tableTol, dec);
     if (parsed.isValid) {
       parsedSpecResult = parsed;
-      if (isNaN(nom) || nom === 0 || parsed.isMaxLimit || parsed.isMinLimit) {
+      if (!nomCol || isNaN(nom) || nom === 0 || parsed.isMaxLimit || parsed.isMinLimit) {
         nom = parsed.nominal;
       }
       if (lowerTol === undefined || parsed.isMaxLimit || parsed.isMinLimit) {
@@ -1118,16 +1182,26 @@ export function buildRowEvaluationContext(
       ? parseFloat(String(row.upper_limit ?? row.upperLimit))
       : NaN;
 
-  if (lowerTol === undefined && !isNaN(existingLowerLimit) && !isMaxLimit && !isMinLimit) {
+  // Reject stale row.lower_limit/upper_limit (e.g., corrupted around sl_no or pre-nominal 0) whenever explicit nominal or spec exists.
+  const canUseExistingExplicitLimits =
+    !isMaxLimit &&
+    !isMinLimit &&
+    !isNaN(existingLowerLimit) &&
+    !isNaN(existingUpperLimit) &&
+    !hasExplicitNominal &&
+    !parsedSpecResult?.isValid;
+
+  if (lowerTol === undefined && canUseExistingExplicitLimits) {
     lowerTol = existingLowerLimit - nom;
   }
-  if (upperTol === undefined && !isNaN(existingUpperLimit) && !isMaxLimit && !isMinLimit) {
+  if (upperTol === undefined && canUseExistingExplicitLimits) {
     upperTol = existingUpperLimit - nom;
   }
 
   const tolCol = columns.find(
     (c) =>
       c &&
+      !isPointNoCol(c) &&
       (c.type === 'tolerance' ||
         c.role === 'TOLERANCE' ||
         /^(tolerance|tol|tolarance)$/i.test(c.id || '') ||
@@ -1135,7 +1209,7 @@ export function buildRowEvaluationContext(
   );
 
   const rowColTol = tolCol ? parseToleranceValue(row[tolCol.id]) : undefined;
-  if (rowColTol !== undefined && lowerTol === undefined && upperTol === undefined) {
+  if (rowColTol !== undefined && (lowerTol === undefined || Math.abs(lowerTol + (upperTol ?? 0)) < 1e-9)) {
     lowerTol = -rowColTol;
     upperTol = rowColTol;
   }
@@ -1155,10 +1229,18 @@ export function buildRowEvaluationContext(
 
   const lowerLimit = isMaxLimit
     ? (parsedSpecResult?.lowerLimit ?? 0)
-    : (!isNaN(existingLowerLimit) ? existingLowerLimit : (nom + lowerTol));
+    : isMinLimit
+    ? (parsedSpecResult?.lowerLimit ?? nom)
+    : canUseExistingExplicitLimits
+    ? existingLowerLimit
+    : (nom + lowerTol);
   const upperLimit = isMaxLimit
     ? (parsedSpecResult?.upperLimit ?? upperTol)
-    : (!isNaN(existingUpperLimit) ? existingUpperLimit : (nom + upperTol));
+    : isMinLimit
+    ? (parsedSpecResult?.upperLimit ?? 999999)
+    : canUseExistingExplicitLimits
+    ? existingUpperLimit
+    : (nom + upperTol);
   const tolerance = isMaxLimit
     ? (parsedSpecResult?.upperTolerance ?? upperTol)
     : (rowColTol !== undefined
@@ -1182,6 +1264,10 @@ export function buildRowEvaluationContext(
       String(i),
     ];
     for (const a of aliases) {
+      const colDef = columns.find((c) => c && (c.id === a || c.id === `col_${i}`));
+      if (colDef && (isPointNoCol(colDef) || colDef.type === 'nominal' || colDef.type === 'text' || colDef.type === 'tolerance')) {
+        continue;
+      }
       const v = row[a];
       if (!isBlankValue(v)) {
         const num = parseFloat(String(v));
@@ -1193,8 +1279,39 @@ export function buildRowEvaluationContext(
     }
   }
 
+  const hasTrialCols = columns.some(
+    (c) => c && (c.type === 'trial' || /^t\d+$/i.test(c.id) || /^actual_\d+$/i.test(c.id) || /^reading_\d+$/i.test(c.id)),
+  );
+  const explicitReadingCols = columns.filter(
+    (c) =>
+      c &&
+      !isPointNoCol(c) &&
+      c.type !== 'nominal' &&
+      c.role !== 'NOMINAL' &&
+      c.role !== 'SPECIFICATION' &&
+      (c.type === 'reading' ||
+        c.role === 'READING' ||
+        c.id === 'reading' ||
+        c.id === 'observed_value' ||
+        c.id === 'observed' ||
+        c.id === 'observation' ||
+        c.id === 'actual' ||
+        c.id === 'actual_dimension'),
+  );
+
   let actualVal: number | undefined = undefined;
-  if (trialValues.length > 0) {
+  if (hasTrialCols && trialValues.length > 0) {
+    actualVal = trialValues.reduce((a, b) => a + b, 0) / trialValues.length;
+  } else if (explicitReadingCols.length === 1 && !hasTrialCols) {
+    const rCol = explicitReadingCols[0];
+    const rVal = row[rCol.id] !== undefined ? row[rCol.id] : row[rCol.id?.toLowerCase()];
+    if (!isBlankValue(rVal)) {
+      const parsed = parseFloat(String(rVal));
+      if (!isNaN(parsed)) actualVal = parsed;
+    }
+  } else if (hasTrialCols && trialValues.length === 0) {
+    actualVal = undefined;
+  } else if (trialValues.length > 0) {
     actualVal = trialValues.reduce((a, b) => a + b, 0) / trialValues.length;
   } else if (!isBlankValue(row.avg) && row.avg !== '-') {
     actualVal = parseFloat(String(row.avg));
@@ -1306,6 +1423,7 @@ export function evaluateRowMetrology(
   dec: number = 3,
   columns: any[] = [],
   col?: any,
+  globalTablesContext?: Record<string, any>,
 ): string {
   if (!formula || typeof formula !== 'string' || !formula.trim()) return '-';
 
@@ -1314,6 +1432,9 @@ export function evaluateRowMetrology(
     if (expr.startsWith('=')) expr = expr.substring(1).trim();
 
     const ctx = buildRowEvaluationContext(row, columns, tolerance, dec);
+    if (globalTablesContext) {
+      Object.setPrototypeOf(ctx.valuesMap, globalTablesContext);
+    }
 
     // 1. Direct AST evaluation
     const parseRes = parseFormulaAST(expr);
@@ -1489,6 +1610,261 @@ export interface RecalculateBlocksResult {
   failCount: number;
 }
 
+function collectCanvasTables(layoutBlocks: any[]): any[] {
+  const tables: any[] = [];
+  if (!Array.isArray(layoutBlocks)) return tables;
+  for (const block of layoutBlocks) {
+    if (!block) continue;
+    if (block.type === 'table_grid') {
+      tables.push(block);
+    } else if (block.type === 'split_row' && Array.isArray(block.children)) {
+      for (const child of block.children) {
+        if (child && child.type === 'table_grid') {
+          tables.push(child);
+        }
+      }
+    }
+  }
+  return tables;
+}
+
+function slugifyBackendTableKey(text: string): string {
+  const slug = String(text || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return slug ? (/^[0-9]/.test(slug) ? `t_${slug}` : slug) : 'table';
+}
+
+function getBackendExcelColIndex(letter: string): number {
+  let idx = 0;
+  const clean = String(letter || '').toUpperCase().trim();
+  for (let i = 0; i < clean.length; i++) {
+    idx = idx * 26 + (clean.charCodeAt(i) - 64);
+  }
+  return idx - 1;
+}
+
+function getBackendExcelColLetter(colIndex: number): string {
+  let letter = '';
+  let n = colIndex;
+  while (n >= 0) {
+    letter = String.fromCharCode((n % 26) + 65) + letter;
+    n = Math.floor(n / 26) - 1;
+  }
+  return letter;
+}
+
+function ensureBackendTableKeys(layoutBlocks: any[]): void {
+  const usedKeys = new Set<string>();
+  const tables = collectCanvasTables(layoutBlocks);
+  tables.forEach((table, idx) => {
+    let key = typeof table.tableKey === 'string' ? table.tableKey.trim() : '';
+    if (!key) {
+      const baseSlug = table.title ? slugifyBackendTableKey(table.title) : `table_${idx + 1}`;
+      key = baseSlug;
+      let counter = 1;
+      while (usedKeys.has(key)) {
+        counter++;
+        key = `${baseSlug}_${counter}`;
+      }
+      table.tableKey = key;
+    } else {
+      let sanitized = key.toLowerCase().replace(/[^a-z0-9_]/g, '_').replace(/^_+|_+$/g, '');
+      if (/^[0-9]/.test(sanitized)) sanitized = `t_${sanitized}`;
+      let finalKey = sanitized || `table_${idx + 1}`;
+      let counter = 1;
+      while (usedKeys.has(finalKey)) {
+        counter++;
+        finalKey = `${sanitized}_${counter}`;
+      }
+      table.tableKey = finalKey;
+    }
+    usedKeys.add(table.tableKey);
+  });
+}
+
+function buildBackendGlobalTablesContext(layoutBlocks: any[]): Record<string, any> {
+  const globalContext: Record<string, any> = {
+    globalTables: {},
+    tables: {},
+  };
+  const tables = collectCanvasTables(layoutBlocks);
+
+  tables.forEach((table, idx) => {
+    const tableKey = table.tableKey || slugifyBackendTableKey(table.title || `table_${idx + 1}`);
+    const columns: any[] = Array.isArray(table.columns) ? table.columns : [];
+    const rows: any[] = Array.isArray(table.rows) ? table.rows : [];
+    const tableDataMap: Record<string, any[]> = {};
+
+    const baseKeys = [
+      tableKey,
+      tableKey.toLowerCase(),
+      table.id,
+      table.title || '',
+      slugifyBackendTableKey(table.title || ''),
+      `t${idx + 1}`,
+      `T${idx + 1}`,
+      `table_${idx + 1}`,
+      `table${idx + 1}`,
+    ];
+    if (table.tableKey) {
+      baseKeys.push(table.tableKey, table.tableKey.toLowerCase(), table.tableKey.toUpperCase());
+    }
+    const keysToRegister = Array.from(new Set(baseKeys.filter(Boolean)));
+
+    columns.forEach((col, cIdx) => {
+      if (!col || !col.id) return;
+      const colId = col.id;
+      const colLetter = getBackendExcelColLetter(cIdx);
+      const colLabel = col.label || col.name || colId;
+      const colValues = rows
+        .filter((r) => r && !Array.isArray(r) && !r.is_merged && !r.isMerged)
+        .map((r) => (isBlankValue(r[colId]) ? null : r[colId]));
+
+      tableDataMap[colId] = colValues;
+      tableDataMap[colId.toLowerCase()] = colValues;
+      tableDataMap[colLabel] = colValues;
+      tableDataMap[colLabel.toLowerCase()] = colValues;
+      if (colLetter) {
+        tableDataMap[colLetter] = colValues;
+        tableDataMap[colLetter.toLowerCase()] = colValues;
+      }
+
+      keysToRegister.forEach((tK) => {
+        globalContext[`${tK}.${colId}`] = colValues;
+        globalContext[`${tK}.${colId.toLowerCase()}`] = colValues;
+        globalContext[`${tK}.${colLabel}`] = colValues;
+        globalContext[`${tK}.${colLabel.toLowerCase()}`] = colValues;
+        globalContext[`[${tK}].[${colId}]`] = colValues;
+        globalContext[`[${tK}].[${colLabel}]`] = colValues;
+        if (colLetter) {
+          globalContext[`${tK}.${colLetter}`] = colValues;
+          globalContext[`${tK}.${colLetter.toLowerCase()}`] = colValues;
+          globalContext[`${tK}!${colLetter}`] = colValues;
+          globalContext[`${tK}!${colLetter.toLowerCase()}`] = colValues;
+        }
+      });
+
+      if (colLetter) {
+        rows.forEach((r, rIdx) => {
+          if (!r || Array.isArray(r) || r.is_merged || r.isMerged) return;
+          const rawVal = r[colId];
+          const val = isBlankValue(rawVal) ? null : rawVal;
+          const coordUpper = `${colLetter}${rIdx + 1}`;
+          const coordLower = `${colLetter.toLowerCase()}${rIdx + 1}`;
+          keysToRegister.forEach((tK) => {
+            globalContext[`${tK}!${coordUpper}`] = val;
+            globalContext[`${tK}!${coordLower}`] = val;
+            globalContext[`${tK}.${coordUpper}`] = val;
+            globalContext[`${tK}.${coordLower}`] = val;
+            globalContext[`[${tK}]![${coordUpper}]`] = val;
+            globalContext[`[${tK}].[${coordUpper}]`] = val;
+          });
+        });
+      }
+    });
+
+    const errCol = columns.find(
+      (c) =>
+        c &&
+        (c.id === 'error' ||
+          c.id === 'deviation' ||
+          (c.label && /error|deviation|bias/i.test(c.label))),
+    );
+    let errVals = errCol && tableDataMap[errCol.id] ? tableDataMap[errCol.id] : undefined;
+    if (!errVals || errVals.length === 0) {
+      const fallbackVals = rows
+        .filter((r) => r && !Array.isArray(r) && !r.is_merged && !r.isMerged)
+        .map((r) => (r.error !== undefined ? r.error : r.deviation !== undefined ? r.deviation : null));
+      if (fallbackVals.some((v) => v !== null && v !== undefined && v !== '-')) {
+        errVals = fallbackVals;
+      }
+    }
+    if (errVals) {
+      tableDataMap['error'] = errVals;
+      tableDataMap['deviation'] = errVals;
+      keysToRegister.forEach((tK) => {
+        globalContext[`${tK}.error`] = errVals;
+        globalContext[`${tK}.deviation`] = errVals;
+        globalContext[`[${tK}].[error]`] = errVals;
+        globalContext[`[${tK}].[deviation]`] = errVals;
+      });
+    }
+
+    keysToRegister.forEach((k) => {
+      globalContext[k] = tableDataMap;
+      globalContext.globalTables[k] = tableDataMap;
+      globalContext.tables[k] = tableDataMap;
+    });
+  });
+
+  return new Proxy(globalContext, {
+    get(target, prop, receiver) {
+      if (typeof prop === 'string') {
+        if (prop in target) return target[prop];
+        const coordMatch = prop.match(/^\[?([^\]\.!\[]+)\]?[!\.]\[?([A-Za-z]+)([1-9][0-9]*)\]?$/);
+        if (coordMatch) {
+          const tKey = coordMatch[1].trim();
+          const cLetter = coordMatch[2].toUpperCase();
+          const rIdx = parseInt(coordMatch[3], 10) - 1;
+          const tbl = target[tKey] || target[tKey.toLowerCase()];
+          if (tbl && typeof tbl === 'object') {
+            const colArr = tbl[cLetter] || tbl[cLetter.toLowerCase()];
+            if (Array.isArray(colArr) && rIdx >= 0 && rIdx < colArr.length) {
+              return colArr[rIdx];
+            }
+          }
+        }
+        const idxMatch = prop.match(/^(.+)\[(\d+)\]$/);
+        if (idxMatch) {
+          const colArr = target[idxMatch[1]] || target[idxMatch[1].toLowerCase()];
+          if (Array.isArray(colArr)) {
+            return colArr[parseInt(idxMatch[2], 10)];
+          }
+        }
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+    has(target, prop) {
+      if (typeof prop === 'string') {
+        if (prop in target) return true;
+        if (/^\[?([^\]\.!\[]+)\]?[!\.]\[?([A-Za-z]+)([1-9][0-9]*)\]?$/.test(prop)) {
+          return this.get(target, prop, target) !== undefined;
+        }
+        const idxMatch = prop.match(/^(.+)\[(\d+)\]$/);
+        if (idxMatch) {
+          const colArr = target[idxMatch[1]] || target[idxMatch[1].toLowerCase()];
+          if (Array.isArray(colArr)) {
+            const rIdx = parseInt(idxMatch[2], 10);
+            return rIdx >= 0 && rIdx < colArr.length;
+          }
+        }
+      }
+      return Reflect.has(target, prop);
+    },
+  });
+}
+
+function backendHasCrossTableFormula(layoutBlocks: any[]): boolean {
+  const isCross = (f: any) =>
+    typeof f === 'string' &&
+    (f.includes('!') ||
+      /\[[^\]]+\]\s*\.\s*\[?[A-Za-z0-9_]+\]?/.test(f) ||
+      /(?<![a-zA-Z0-9_])[a-zA-Z_][a-zA-Z0-9_]*\s*\.\s*[a-zA-Z_][a-zA-Z0-9_]*(?![a-zA-Z0-9_])/.test(f));
+
+  return collectCanvasTables(layoutBlocks).some((t) => {
+    const colCross = Array.isArray(t.columns) && t.columns.some((c: any) => isCross(c?.formula) || isCross(c?.customFormula));
+    const rowCross =
+      Array.isArray(t.rows) &&
+      t.rows.some((r: any) =>
+        (r?.cellFormulas && Object.values(r.cellFormulas).some(isCross)) ||
+        (r?._cellFormulas && Object.values(r._cellFormulas).some(isCross)),
+      );
+    return colCross || rowCross;
+  });
+}
+
 /**
  * Server-side authoritative recalculation gate.
  * Recalculates all derived formula cells and evaluates compliance judgements
@@ -1505,149 +1881,224 @@ export function recalculateCalibrationLayoutBlocks(layoutBlocks: any[]): Recalcu
     };
   }
 
+  ensureBackendTableKeys(layoutBlocks);
+
+  const tables = collectCanvasTables(layoutBlocks);
+  // Normalize Sl.No. / Point No. columns so they are never treated as nominals
+  for (const tbl of tables) {
+    if (Array.isArray(tbl.columns)) {
+      for (const col of tbl.columns) {
+        if (isPointNoCol(col) && col.type === 'nominal') {
+          col.type = 'sl_no';
+        }
+      }
+    }
+  }
+
+  const canvasHasJudgementCol = tables.some((t) => !isReferenceOnlyTable(t, t.columns) && tableHasJudgementColumn(t.columns));
+  const passes = backendHasCrossTableFormula(layoutBlocks) ? 2 : 1;
+
   let totalRows = 0;
   let passCount = 0;
   let failCount = 0;
+  let condCount = 0;
 
-  const processTable = (table: any) => {
-    if (!table || typeof table !== 'object') return;
-    const columns = Array.isArray(table.columns) ? table.columns : [];
-    const rows = Array.isArray(table.rows) ? table.rows : [];
-    if (columns.length === 0 || rows.length === 0) return;
+  for (let pass = 0; pass < passes; pass++) {
+    const isFinalPass = pass === passes - 1;
+    const globalTablesContext = buildBackendGlobalTablesContext(layoutBlocks);
 
-    const tableTol = Number(table.tolerance) || 0.02;
-    const tableDec = Number(table.decimal_places ?? table.decimalPlaces ?? 3);
+    if (isFinalPass) {
+      totalRows = 0;
+      passCount = 0;
+      failCount = 0;
+      condCount = 0;
+    }
 
-    for (const row of rows) {
-      if (!row || typeof row !== 'object') continue;
+    for (const table of tables) {
+      if (!table || typeof table !== 'object') continue;
+      const columns = Array.isArray(table.columns) ? table.columns : [];
+      const rows = Array.isArray(table.rows) ? table.rows : [];
+      if (columns.length === 0 || rows.length === 0) continue;
 
-      // 1. Recalculate each column's value if it has a formula or is a calculated role
-      for (const col of columns) {
-        if (!col || typeof col !== 'object') continue;
-        const colId = col.id;
-        if (!colId) continue;
+      const isRefTable = isReferenceOnlyTable(table, columns);
+      const statusCol = columns.find(
+        (c: any) =>
+          c &&
+          (c.type === 'status' ||
+            c.role === 'JUDGEMENT' ||
+            /judg|verdict|status|decision/i.test(c.id || '') ||
+            /judg|verdict|status/i.test(c.label || '')),
+      );
+      const hasStatusCol = Boolean(statusCol);
+      const shouldEvaluateRowVerdict = !isRefTable && (hasStatusCol || !canvasHasJudgementCol);
 
-        const effectiveFormula =
-          (row._cellFormulas && row._cellFormulas[colId]) ||
-          (row.cellFormulas && row.cellFormulas[colId]) ||
-          col.customFormula ||
-          col.formula;
+      const tableTol = Number(table.tolerance) || 0.02;
+      const tableDec = Number(table.decimal_places ?? table.decimalPlaces ?? 3);
 
-        const isCalculatedCol =
-          effectiveFormula ||
-          col.type === 'formula' ||
-          col.role === 'CALCULATED' ||
-          colId === 'average' ||
-          colId === 'avg' ||
-          colId === 'error' ||
-          colId === 'deviation';
+      for (const row of rows) {
+        if (!row || typeof row !== 'object' || Array.isArray(row) || row.is_merged || row.isMerged) continue;
 
-        if (isCalculatedCol) {
-          let formulaToUse = effectiveFormula;
-          if (!formulaToUse) {
-            if (colId === 'average' || colId === 'avg') {
-              formulaToUse = 'AVERAGE(t1,t2,t3,t4,t5)';
-            } else if (colId === 'error' || colId === 'deviation') {
-              formulaToUse = 'avg - nominal';
-            }
+        const baseCtx = buildRowEvaluationContext(row, columns, tableTol, tableDec);
+        if (!isRefTable) {
+          row.nominal = baseCtx.isMaxLimit ? 0 : (row.nominal !== undefined && row.nominal !== 0 ? row.nominal : baseCtx.nom);
+          row.nom = baseCtx.isMaxLimit ? 0 : baseCtx.nom;
+          row.tolerance = baseCtx.tolerance;
+          row.lowerTolerance = baseCtx.lowerTol;
+          row.upperTolerance = baseCtx.upperTol;
+          row.lower_tolerance = baseCtx.lowerTol;
+          row.upper_tolerance = baseCtx.upperTol;
+          row.lowerLimit = baseCtx.lowerLimit;
+          row.upperLimit = baseCtx.upperLimit;
+          row.lower_limit = baseCtx.lowerLimit;
+          row.upper_limit = baseCtx.upperLimit;
+          row.min_limit = baseCtx.lowerLimit;
+          row.max_limit = baseCtx.upperLimit;
+        }
+
+        // 1. Recalculate each column's value if it has a formula or is a calculated role
+        for (const col of columns) {
+          if (!col || typeof col !== 'object') continue;
+          const colId = col.id;
+          if (!colId) continue;
+          if (statusCol && colId === statusCol.id && (col.isManualJudgement || col.judgementMode === 'manual')) {
+            continue;
           }
 
-          if (formulaToUse) {
-            const calculatedVal = evaluateRowMetrology(
-              formulaToUse,
-              row,
-              tableTol,
-              col.decimal_places ?? tableDec,
-              columns,
-              col,
-            );
-            if (calculatedVal !== '-') {
-              row[colId] = calculatedVal;
-              if (colId === 'error' || colId === 'deviation') {
-                row.error = calculatedVal;
-                row.deviation = calculatedVal;
-              }
+          const effectiveFormula =
+            (row._cellFormulas && row._cellFormulas[colId]) ||
+            (row.cellFormulas && row.cellFormulas[colId]) ||
+            col.customFormula ||
+            col.formula;
+
+          const isCalculatedCol =
+            effectiveFormula ||
+            col.type === 'formula' ||
+            col.role === 'CALCULATED' ||
+            colId === 'average' ||
+            colId === 'avg' ||
+            colId === 'error' ||
+            colId === 'deviation';
+
+          if (isCalculatedCol && !(statusCol && colId === statusCol.id)) {
+            let formulaToUse = effectiveFormula;
+            if (!formulaToUse) {
               if (colId === 'average' || colId === 'avg') {
-                row.average = calculatedVal;
-                row.avg = calculatedVal;
+                formulaToUse = 'AVERAGE(t1,t2,t3,t4,t5)';
+              } else if (colId === 'error' || colId === 'deviation') {
+                formulaToUse = 'avg - nominal';
+              }
+            }
+
+            if (formulaToUse) {
+              const calculatedVal = evaluateRowMetrology(
+                formulaToUse,
+                row,
+                tableTol,
+                col.decimal_places ?? tableDec,
+                columns,
+                col,
+                globalTablesContext,
+              );
+              if (calculatedVal !== '-') {
+                row[colId] = calculatedVal;
+                if (colId === 'error' || colId === 'deviation') {
+                  row.error = calculatedVal;
+                  row.deviation = calculatedVal;
+                }
+                if (colId === 'average' || colId === 'avg') {
+                  row.average = calculatedVal;
+                  row.avg = calculatedVal;
+                }
               }
             }
           }
         }
-      }
 
-      // 2. Evaluate row metrology verdict
-      const statusCol = columns.find((c: any) =>
-        c &&
-        (c.type === 'status' ||
-          c.role === 'JUDGEMENT' ||
-          /judg|verdict|status|decision/i.test(c.id || '') ||
-          /judg|verdict|status/i.test(c.label || ''))
-      );
+        // Strip stale hidden verdict stamps on reference-only or statusless auxiliary tables
+        if (!shouldEvaluateRowVerdict) {
+          if (isFinalPass) {
+            delete row.status;
+            delete row.judgement;
+            delete row.verdict;
+          }
+          continue;
+        }
 
-      let rowVerdict = '';
-      if (statusCol) {
-        const statusFormula =
-          (row._cellFormulas && row._cellFormulas[statusCol.id]) ||
-          (row.cellFormulas && row.cellFormulas[statusCol.id]) ||
-          statusCol.customFormula ||
-          statusCol.formula;
+        // 2. Evaluate row metrology verdict only on authoritative judgement/measurement tables
+        let rowVerdict = '';
+        if (statusCol) {
+          const isManualJudgement = Boolean(statusCol.isManualJudgement) || statusCol.judgementMode === 'manual';
+          if (isManualJudgement) {
+            const manualVal = row[statusCol.id] ?? row.status ?? row.judgement;
+            if (!isBlankValue(manualVal)) {
+              rowVerdict = String(manualVal).trim();
+            }
+          } else {
+            const statusFormula =
+              (row._cellFormulas && row._cellFormulas[statusCol.id]) ||
+              (row.cellFormulas && row.cellFormulas[statusCol.id]) ||
+              statusCol.customFormula ||
+              statusCol.formula;
 
-        if (statusFormula) {
-          const res = evaluateRowMetrology(statusFormula, row, tableTol, 0, columns, statusCol);
-          if (res !== '-') {
-            rowVerdict = res;
-            row[statusCol.id] = res;
+            if (statusFormula) {
+              const res = evaluateRowMetrology(
+                statusFormula,
+                row,
+                tableTol,
+                0,
+                columns,
+                statusCol,
+                globalTablesContext,
+              );
+              if (res !== '-') {
+                rowVerdict = res;
+                row[statusCol.id] = res;
+              } else {
+                row[statusCol.id] = '-';
+              }
+            } else {
+              const ctx = buildRowEvaluationContext(row, columns, tableTol, tableDec);
+              if (ctx.hasReading && ctx.actualVal !== undefined) {
+                const isPass = ctx.actualVal >= (ctx.lowerLimit - 1e-9) && ctx.actualVal <= (ctx.upperLimit + 1e-9);
+                rowVerdict = isPass ? 'PASS' : 'FAIL';
+                row[statusCol.id] = rowVerdict;
+              }
+            }
           }
         } else {
           const ctx = buildRowEvaluationContext(row, columns, tableTol, tableDec);
           if (ctx.hasReading && ctx.actualVal !== undefined) {
             const isPass = ctx.actualVal >= (ctx.lowerLimit - 1e-9) && ctx.actualVal <= (ctx.upperLimit + 1e-9);
             rowVerdict = isPass ? 'PASS' : 'FAIL';
-            row[statusCol.id] = rowVerdict;
           }
         }
-      }
 
-      if (!rowVerdict) {
-        const ctx = buildRowEvaluationContext(row, columns, tableTol, tableDec);
-        if (ctx.hasReading && ctx.actualVal !== undefined) {
-          const isPass = ctx.actualVal >= (ctx.lowerLimit - 1e-9) && ctx.actualVal <= (ctx.upperLimit + 1e-9);
-          rowVerdict = isPass ? 'PASS' : 'FAIL';
-        }
-      }
+        if (rowVerdict) {
+          row.judgement = rowVerdict;
+          row.status = rowVerdict;
+          row.verdict = rowVerdict;
 
-      if (rowVerdict) {
-        row.judgement = rowVerdict;
-        row.status = rowVerdict;
-        row.verdict = rowVerdict;
-
-        const vUpper = String(rowVerdict).toUpperCase();
-        if (vUpper.includes('FAIL') || vUpper.includes('NOT OK') || vUpper.includes('REJECT') || vUpper === 'NG') {
-          failCount++;
-        } else if (vUpper.includes('PASS') || vUpper.includes('OK') || vUpper.includes('ACCEPT')) {
-          passCount++;
-        }
-        totalRows++;
-      }
-    }
-  };
-
-  for (const block of layoutBlocks) {
-    if (!block) continue;
-    if (block.type === 'table_grid') {
-      processTable(block);
-    } else if (block.type === 'split_row' && Array.isArray(block.children)) {
-      for (const child of block.children) {
-        if (child && child.type === 'table_grid') {
-          processTable(child);
+          if (isFinalPass) {
+            const vUpper = String(rowVerdict).toUpperCase();
+            if (vUpper.includes('FAIL') || vUpper.includes('NOT OK') || vUpper.includes('REJECT') || vUpper === 'NG') {
+              failCount++;
+            } else if (vUpper.includes('CONDITIONAL') || vUpper === 'HOLD' || vUpper === 'DERATED') {
+              condCount++;
+            } else if (vUpper.includes('PASS') || vUpper.includes('OK') || vUpper.includes('ACCEPT') || vUpper === 'NORMAL' || vUpper === 'SATISFACTORY') {
+              passCount++;
+            }
+            totalRows++;
+          }
+        } else if (isFinalPass && statusCol) {
+          row.judgement = '-';
+          row.status = '-';
         }
       }
     }
   }
 
   const overallVerdict: 'PASS' | 'FAIL' | 'CONDITIONAL' =
-    failCount > 0 ? 'FAIL' : 'PASS';
+    failCount > 0 ? 'FAIL' : condCount > 0 ? 'CONDITIONAL' : 'PASS';
 
   return {
     layoutBlocks,
