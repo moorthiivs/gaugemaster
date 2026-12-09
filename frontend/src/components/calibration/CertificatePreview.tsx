@@ -998,9 +998,14 @@ interface CertificatePreviewProps {
 
 // Module-level in-memory cache to prevent re-fetching and flashing across modal opens
 let memoryCertConfigCache: any = null;
+let memoryCertConfigCacheCompanyId: string | null = null;
 let memorySignatoriesCache: any[] | null = null;
-let isFetchingCertConfig = false;
 let isFetchingSignatories = false;
+
+export function invalidateCertificateConfigCache() {
+  memoryCertConfigCache = null;
+  memoryCertConfigCacheCompanyId = null;
+}
 
 /**
  * Live HTML preview matching standard NABL calibration certificate layout.
@@ -1013,7 +1018,11 @@ export function CertificatePreview({
   isTemplatePreview = false,
 }: CertificatePreviewProps) {
   const { user } = useAuth();
-  const [certConfig, setCertConfig] = useState<any>(() => memoryCertConfigCache);
+  const [certConfig, setCertConfig] = useState<any>(() =>
+    memoryCertConfigCache && memoryCertConfigCacheCompanyId === (user?.companyId || null)
+      ? memoryCertConfigCache
+      : null,
+  );
   const [usersList, setUsersList] = useState<any[]>(() => memorySignatoriesCache || []);
   const [downloadingPng, setDownloadingPng] = useState(false);
   const [logoError, setLogoError] = useState(false);
@@ -1068,27 +1077,28 @@ export function CertificatePreview({
   }, [user?.companyId]);
 
   useEffect(() => {
-    if (memoryCertConfigCache) {
+    const companyId = user?.companyId || "";
+    if (memoryCertConfigCache && memoryCertConfigCacheCompanyId === (companyId || null)) {
       setCertConfig(memoryCertConfigCache);
-      return;
     }
-    if (!user?.id || isFetchingCertConfig) return;
-    isFetchingCertConfig = true;
-    const companyId = user.companyId || "";
+    if (!user?.id) return;
+    let cancelled = false;
     httpClient
       .get("/settings/fetchmailconfig", {
         params: { userId: user.id, companyId },
       })
       .then((res) => {
+        if (cancelled) return;
         if (res.data?.certificateConfig) {
           memoryCertConfigCache = res.data.certificateConfig;
+          memoryCertConfigCacheCompanyId = companyId || null;
           setCertConfig(res.data.certificateConfig);
         }
       })
-      .catch(() => {})
-      .finally(() => {
-        isFetchingCertConfig = false;
-      });
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [user?.id, user?.companyId]);
 
   const fmtDate = (d?: string) => {
@@ -2273,11 +2283,10 @@ export function CertificatePreview({
           </div>
           <div className="border-t border-black pt-0.5">
             <p className={`font-bold ${isCompact ? "text-[8px]" : "text-[9.5px]"}`}>
-              {isPreviewMode ? "Reviewed By" : (isReviewed ? (calibration.reviewed_by || "Reviewed By") : "Reviewed By")}
+              {isReviewed ? calibration.reviewed_by : "Reviewed By"}
             </p>
             <p className={`${isCompact ? "text-[7.5px]" : "text-[8.5px]"} text-slate-600`}>
-              {calibration.reviewed_by_designation ||
-                "Quality Head"}
+              {isReviewed ? "Reviewed By" : "\u00A0"}
             </p>
           </div>
         </div>
@@ -2312,11 +2321,10 @@ export function CertificatePreview({
           </div>
           <div className="border-t border-black pt-0.5">
             <p className={`font-bold ${isCompact ? "text-[8px]" : "text-[9.5px]"}`}>
-              {isPreviewMode ? "Approved By" : (isApproved ? (calibration.approved_by || "Approved By") : "Approved By")}
+              {isApproved ? calibration.approved_by : "Approved By"}
             </p>
             <p className={`${isCompact ? "text-[7.5px]" : "text-[8.5px]"} text-slate-600`}>
-              {calibration.approved_by_designation ||
-                "Technical Director"}
+              {isApproved ? "Approved By" : "\u00A0"}
             </p>
           </div>
         </div>

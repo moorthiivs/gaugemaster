@@ -5347,10 +5347,10 @@ export default function TemplateBuilderForm() {
                 remarks: remarks || "",
                 calibrated_by: "Calibrator",
                 calibrated_by_designation: "Calibration Engineer",
-                reviewed_by: "Quality Manager",
-                reviewed_by_designation: "Quality Head",
-                approved_by: "Authorised Signatory",
-                approved_by_designation: "Technical Director",
+                reviewed_by: "Reviewed By",
+                reviewed_by_designation: "Reviewed By",
+                approved_by: "Approved By",
+                approved_by_designation: "Approved By",
               }}
             />
           </div>
