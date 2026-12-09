@@ -7357,7 +7357,7 @@ export default function CalibrationWizard() {
                               const selectedUser = systemUsers.find((u) => u.id === val || u.name === val);
                               if (selectedUser) {
                                 setReviewedBy(selectedUser.name);
-                                setReviewedByDesignation(selectedUser.designation || getRoleName(selectedUser.role) || "Quality Reviewer");
+                                setReviewedByDesignation("Reviewed By");
                                 setReviewedById(selectedUser.id);
                                 if (selectedUser.signature) {
                                   setReviewedBySignature(selectedUser.signature);
@@ -7366,7 +7366,7 @@ export default function CalibrationWizard() {
                             }}
                           >
                             <SelectTrigger className="h-9 text-xs font-semibold bg-background">
-                              <SelectValue placeholder="Select Quality Reviewer" />
+                              <SelectValue placeholder="Select Reviewed By" />
                             </SelectTrigger>
                             <SelectContent>
                               <SelectItem value="__PENDING_REVIEW__" className="italic text-muted-foreground">
@@ -7374,17 +7374,11 @@ export default function CalibrationWizard() {
                               </SelectItem>
                               {systemUsers.map((u) => (
                                 <SelectItem key={u.id} value={u.id}>
-                                  {u.name} ({getRoleName(u.designation) || getRoleName(u.role) || "Reviewer"})
+                                  {u.name}
                                 </SelectItem>
                               ))}
                             </SelectContent>
                           </Select>
-                          <div className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 dark:bg-emerald-950/50 rounded-md border border-emerald-200 dark:border-emerald-800 text-xs shadow-sm">
-                            <span className="font-semibold text-slate-500 dark:text-slate-400">Designation:</span>
-                            <span className="font-bold text-emerald-950 dark:text-emerald-100 uppercase tracking-wide text-[11px]">
-                              {getRoleName(reviewedByDesignation) || (reviewedBy && reviewedBy !== "Pending Review" ? "QUALITY REVIEWER" : "PENDING REVIEW")}
-                            </span>
-                          </div>
                         </div>
                       );
                     }
@@ -7425,7 +7419,7 @@ export default function CalibrationWizard() {
                               const selectedUser = systemUsers.find((u) => u.id === val || u.name === val);
                               if (selectedUser) {
                                 setApprovedBy(selectedUser.name);
-                                setApprovedByDesignation(selectedUser.designation || getRoleName(selectedUser.role) || "Quality Manager");
+                                setApprovedByDesignation("Approved By");
                                 setApprovedById(selectedUser.id);
                                 if (selectedUser.signature) {
                                   setApprovedBySignature(selectedUser.signature);
@@ -7434,7 +7428,7 @@ export default function CalibrationWizard() {
                             }}
                           >
                             <SelectTrigger className="h-9 text-xs font-semibold bg-background">
-                              <SelectValue placeholder="Select Quality Manager / Approver" />
+                              <SelectValue placeholder="Select Approved By" />
                             </SelectTrigger>
                             <SelectContent>
                               <SelectItem value="__PENDING_APPROVAL__" className="italic text-muted-foreground">
@@ -7442,17 +7436,11 @@ export default function CalibrationWizard() {
                               </SelectItem>
                               {systemUsers.map((u) => (
                                 <SelectItem key={u.id} value={u.id}>
-                                  {u.name} ({getRoleName(u.designation) || getRoleName(u.role) || "Approver"})
+                                  {u.name}
                                 </SelectItem>
                               ))}
                             </SelectContent>
                           </Select>
-                          <div className="flex items-center gap-1.5 px-3 py-1.5 bg-purple-50 dark:bg-purple-950/50 rounded-md border border-purple-200 dark:border-purple-800 text-xs shadow-sm">
-                            <span className="font-semibold text-slate-500 dark:text-slate-400">Designation:</span>
-                            <span className="font-bold text-purple-950 dark:text-purple-100 uppercase tracking-wide text-[11px]">
-                              {getRoleName(approvedByDesignation) || (approvedBy && approvedBy !== "Pending Approval" ? "QUALITY MANAGER / APPROVER" : "PENDING APPROVAL")}
-                            </span>
-                          </div>
                         </div>
                       );
                     }

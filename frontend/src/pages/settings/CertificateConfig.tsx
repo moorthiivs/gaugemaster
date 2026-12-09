@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Save, FileText, ShieldCheck, Loader2, Palette, Upload, Image as ImageIcon, X, Type, RotateCcw } from "lucide-react";
 import httpClient, { API_URL } from "@/lib/httpClient";
+import { invalidateCertificateConfigCache } from "@/components/calibration/CertificatePreview";
 
 interface CertConfig {
   certPrefix: string;
@@ -151,6 +152,7 @@ export default function CertificateConfig() {
         companyId: user.companyId,
         certificateConfig: config,
       });
+      invalidateCertificateConfigCache();
       toast.success("Certificate configuration saved!");
     } catch (err) {
       console.error("Failed to save certificate configuration:", err);

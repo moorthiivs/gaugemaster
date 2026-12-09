@@ -148,8 +148,8 @@ export class CalibrationController {
     @Req() req: any,
   ) {
     const reviewerId = body.reviewerId || req?.user?.userId || req?.user?.id;
-    const reviewerName = body.reviewerName || req?.user?.name || 'Reviewer';
-    const reviewerDesignation = body.reviewerDesignation || 'Calibration Reviewer';
+    const reviewerName = body.reviewerName || req?.user?.name || 'Reviewed By';
+    const reviewerDesignation = body.reviewerDesignation || 'Reviewed By';
 
     return this.calibrationService.review(
       id,
@@ -178,8 +178,8 @@ export class CalibrationController {
     @Req() req: any,
   ) {
     const approverId = body.approverId || body.reviewerId || req?.user?.userId || req?.user?.id;
-    const approverName = body.approverName || body.reviewerName || req?.user?.name || 'Approver';
-    const approverDesignation = body.approverDesignation || body.reviewerDesignation || 'Quality Manager / Approver';
+    const approverName = body.approverName || body.reviewerName || req?.user?.name || 'Approved By';
+    const approverDesignation = body.approverDesignation || body.reviewerDesignation || 'Approved By';
     const remarks = body.approverRemarks || body.remarks;
 
     return this.calibrationService.approve(
@@ -325,6 +325,49 @@ export class CalibrationController {
     return this.calibrationService.remove(id, shouldResequence, req.user, reason);
   }
 
+  private async generateAndStoreCertificatePdf(
+    calibration: any,
+    req: any,
+    templateId: string | undefined,
+    fileName: string,
+  ): Promise<Buffer> {
+    const user = req?.user || {};
+    const resolvedCompanyId =
+      calibration.companyId ||
+      calibration.company?.id ||
+      calibration.instrument?.companyId ||
+      calibration.created_by?.companyId ||
+      user.companyId;
+    if (
+      !user.isSuperAdmin &&
+      resolvedCompanyId &&
+      user.companyId &&
+      resolvedCompanyId !== user.companyId
+    ) {
+      throw new ForbiddenException('Access denied to calibration outside your company');
+    }
+
+    const userId = calibration.created_by?.id || user.userId || user.id;
+    const pdfBuffer = await this.certificateService.generateCertificate(
+      calibration,
+      userId,
+      templateId,
+      resolvedCompanyId,
+    );
+
+    const uploadsDir = path.join(process.cwd(), 'uploads', 'certificates');
+    if (!fs.existsSync(uploadsDir)) {
+      fs.mkdirSync(uploadsDir, { recursive: true });
+    }
+    const filePath = path.join(uploadsDir, fileName);
+    fs.writeFileSync(filePath, pdfBuffer);
+
+    const fileUrl = `/uploads/certificates/${fileName}`;
+    await this.calibrationService.markCertificateGenerated(calibration.id, fileUrl);
+
+    return pdfBuffer;
+  }
+
   /**
    * Generate and download a calibration certificate PDF.
    * ULR gate: if calibration.ulr_enabled is false and no ulr_number, return 403.
@@ -335,30 +378,17 @@ export class CalibrationController {
     @Param('id') id: string,
     @Query('templateId') templateId?: string,
     @Res() res?: any,
+    @Req() req?: any,
   ) {
     const calibration = await this.calibrationService.findOne(id);
-
-    // Removed ULR Gate requirement to allow certificate generation without ULR number
-
-    const userId = calibration.created_by?.id;
-    const pdfBuffer = await this.certificateService.generateCertificate(
+    const certNumSafe = (calibration.certificate_number || 'CERT').replace(/[\/\\]/g, '-');
+    const fileName = `cert-${certNumSafe}-${Date.now()}.pdf`;
+    const pdfBuffer = await this.generateAndStoreCertificatePdf(
       calibration,
-      userId,
+      req,
       templateId,
+      fileName,
     );
-
-    // Save to disk
-    const uploadsDir = path.join(process.cwd(), 'uploads', 'certificates');
-    if (!fs.existsSync(uploadsDir)) {
-      fs.mkdirSync(uploadsDir, { recursive: true });
-    }
-    const fileName = `cert-${calibration.certificate_number.replace(/\//g, '-')}-${Date.now()}.pdf`;
-    const filePath = path.join(uploadsDir, fileName);
-    fs.writeFileSync(filePath, pdfBuffer);
-
-    // Update calibration record
-    const fileUrl = `/uploads/certificates/${fileName}`;
-    await this.calibrationService.markCertificateGenerated(id, fileUrl);
 
     res.set({
       'Content-Type': 'application/pdf',
@@ -374,30 +404,21 @@ export class CalibrationController {
     @Param('id') id: string,
     @Query('templateId') templateId?: string,
     @Res() res?: any,
+    @Req() req?: any,
   ) {
     const calibration = await this.calibrationService.findOne(id);
     if (!calibration) {
       return res.status(404).json({ error: 'Calibration not found.' });
     }
 
-    const userId = calibration.created_by?.id;
-    const pdfBuffer = await this.certificateService.generateCertificate(
-      calibration,
-      userId,
-      templateId,
-    );
-
-    const uploadsDir = path.join(process.cwd(), 'uploads', 'certificates');
-    if (!fs.existsSync(uploadsDir)) {
-      fs.mkdirSync(uploadsDir, { recursive: true });
-    }
     const certNumSafe = (calibration.certificate_number || 'CERT').replace(/[\/\\]/g, '-');
     const fileName = `Certificate-${certNumSafe}.pdf`;
-    const filePath = path.join(uploadsDir, fileName);
-    fs.writeFileSync(filePath, pdfBuffer);
-
-    const fileUrl = `/uploads/certificates/${fileName}`;
-    await this.calibrationService.markCertificateGenerated(id, fileUrl);
+    const pdfBuffer = await this.generateAndStoreCertificatePdf(
+      calibration,
+      req,
+      templateId,
+      fileName,
+    );
 
     res.set({
       'Content-Type': 'application/pdf',

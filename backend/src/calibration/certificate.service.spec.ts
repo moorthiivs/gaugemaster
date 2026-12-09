@@ -1,0 +1,228 @@
+jest.mock('fs', () => ({
+  ...jest.requireActual('fs'),
+  mkdirSync: jest.fn(),
+  writeFileSync: jest.fn(),
+}));
+
+import { Test, TestingModule } from '@nestjs/testing';
+import { ForbiddenException } from '@nestjs/common';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import PdfPrinter from 'pdfmake';
+import { CertificateService } from './certificate.service';
+import { CalibrationController } from './calibration.controller';
+import { CalibrationService } from './calibration.service';
+import { SettingsService } from '../settings/settings.service';
+import { ReportTemplatesService } from '../report-templates/report-templates.service';
+import { User } from '../users/user.entity';
+import { CalibrationTemplate } from '../calibration-templates/entities/calibration-template.entity';
+import { PermissionsGuard } from '../auth/permissions.guard';
+import { createMockRepository } from '../../test/utils/repository.mock';
+
+describe('CertificateService & CalibrationController (Company Certificate Config)', () => {
+  let service: CertificateService;
+  let controller: CalibrationController;
+  let mockSettingsService: any;
+  let mockCalibrationService: any;
+  let mockReportTemplatesService: any;
+
+  const atIndiaCompanyConfig = {
+    headerCompanyName: 'AT India',
+    headerCompanySubtitle: '(CALIBRATION LABORATORY)',
+    footerLine1: 'AT-IA In House Calibration',
+    footerLine2: 'Plot no - 33 & 34, Bidadi Industrial Area, Bidadi, Karnataka - 562 109.',
+    footerLine3: 'Email: shivakumar.p@atiautoparts.co.in | Phone: +91 7022093234',
+  };
+
+  beforeEach(async () => {
+    mockSettingsService = {
+      findOne: jest.fn(),
+      findOneByUserId: jest.fn(),
+    };
+    mockReportTemplatesService = {
+      findOne: jest.fn(),
+    };
+    mockCalibrationService = {
+      findOne: jest.fn(),
+      markCertificateGenerated: jest.fn().mockResolvedValue({}),
+    };
+
+    const module: TestingModule = await Test.createTestingModule({
+      controllers: [CalibrationController],
+      providers: [
+        CertificateService,
+        { provide: CalibrationService, useValue: mockCalibrationService },
+        { provide: SettingsService, useValue: mockSettingsService },
+        { provide: ReportTemplatesService, useValue: mockReportTemplatesService },
+        { provide: getRepositoryToken(User), useValue: createMockRepository() },
+        { provide: getRepositoryToken(CalibrationTemplate), useValue: createMockRepository() },
+      ],
+    })
+      .overrideGuard(PermissionsGuard)
+      .useValue({ canActivate: () => true })
+      .compile();
+
+    service = module.get<CertificateService>(CertificateService);
+    controller = module.get<CalibrationController>(CalibrationController);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('applies latest company certificateConfig for old calibrations created by a different company user', async () => {
+    mockSettingsService.findOne.mockResolvedValue({
+      userId: 'admin-user-1',
+      companyId: 'comp-at-india',
+      certificateConfig: atIndiaCompanyConfig,
+    });
+    mockSettingsService.findOneByUserId.mockResolvedValue(null);
+
+    const createPdfSpy = jest.spyOn(PdfPrinter.prototype, 'createPdfKitDocument');
+
+    const oldCalibration: any = {
+      id: 'cal-old-001',
+      certificate_number: 'CAL/CERT/2026/00029',
+      companyId: 'comp-at-india',
+      created_by: { id: 'old-tech-user', companyId: 'comp-at-india', name: 'Manju T P' },
+      calibration_date: new Date('2026-03-10'),
+      verdict: 'PASS',
+      approval_status: 'Approved',
+      calibration_points: [
+        { point_number: 1, nominal: 10, ascending_reading: 10.001, error: 0.001, unit: 'mm', tolerance: 0.005, status: 'PASS' },
+      ],
+      instrument: {
+        name: 'Vernier Caliper',
+        id_code: 'VC-001',
+        least_count: '0.01 mm',
+        device_type: 'Instrument',
+        companyId: 'comp-at-india',
+      },
+    };
+
+    const pdfBuffer = await service.generateCertificate(oldCalibration, 'old-tech-user');
+
+    expect(Buffer.isBuffer(pdfBuffer)).toBe(true);
+    expect(pdfBuffer.slice(0, 5).toString('utf8')).toBe('%PDF-');
+    expect(mockSettingsService.findOne).toHaveBeenCalledWith('old-tech-user', 'comp-at-india');
+    expect(mockSettingsService.findOneByUserId).not.toHaveBeenCalled();
+
+    const docDef: any = createPdfSpy.mock.calls[0][0];
+    const headerStr = JSON.stringify(docDef.header(1, 1));
+    const footerStr = JSON.stringify(docDef.footer(1, 1));
+
+    expect(headerStr).toContain('AT India');
+    expect(footerStr).toContain('AT-IA In House Calibration');
+    expect(footerStr).toContain('Bidadi Industrial Area');
+    expect(footerStr).toContain('shivakumar.p@atiautoparts.co.in');
+    expect(footerStr).not.toContain('440024');
+    expect(footerStr).not.toContain('info@gaugemaster.com');
+  });
+
+  it('passes companyId and created_by/user fallback when downloading certificate through controller and blocks cross-tenant access', async () => {
+    const oldCalibration: any = {
+      id: 'cal-old-002',
+      certificate_number: 'CAL/CERT/2026/00043',
+      companyId: 'comp-at-india',
+      created_by: { id: 'old-tech-user', companyId: 'comp-at-india' },
+      instrument: { companyId: 'comp-at-india' },
+    };
+    mockCalibrationService.findOne.mockResolvedValue(oldCalibration);
+
+    const genSpy = jest
+      .spyOn(service, 'generateCertificate')
+      .mockResolvedValue(Buffer.from('%PDF-1.4\n%mock\n'));
+
+    const res: any = {
+      set: jest.fn(),
+      end: jest.fn(),
+      status: jest.fn().mockReturnThis(),
+      json: jest.fn(),
+    };
+
+    await controller.downloadCertificate(
+      'cal-old-002',
+      undefined,
+      res,
+      { user: { id: 'current-admin', companyId: 'comp-at-india', isSuperAdmin: false } },
+    );
+
+    expect(genSpy).toHaveBeenCalledWith(
+      oldCalibration,
+      'old-tech-user',
+      undefined,
+      'comp-at-india',
+    );
+    expect(res.end).toHaveBeenCalled();
+
+    await expect(
+      controller.downloadCertificate(
+        'cal-old-002',
+        undefined,
+        res,
+        { user: { id: 'other-user', companyId: 'comp-other', isSuperAdmin: false } },
+      ),
+    ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('always displays Reviewed By and Approved By instead of Quality Head / Technical Director / Reviewer / Approver designations', async () => {
+    mockSettingsService.findOne.mockResolvedValue({
+      userId: 'admin-user-1',
+      companyId: 'comp-at-india',
+      certificateConfig: atIndiaCompanyConfig,
+    });
+    const createPdfSpy = jest.spyOn(PdfPrinter.prototype, 'createPdfKitDocument');
+
+    // Case 1: Reviewed only (not yet approved) with legacy designation values
+    const reviewedOnlyCal: any = {
+      id: 'cal-rev-only',
+      certificate_number: 'CAL/CERT/2026/00366',
+      companyId: 'comp-at-india',
+      approval_status: 'Reviewed',
+      calibrated_by: 'Iviewsense',
+      calibrated_by_designation: 'Admin',
+      reviewed_by: 'Iviewsense',
+      reviewed_by_designation: 'Quality Head',
+      approved_by: null,
+      approved_by_designation: 'Technical Director',
+      calibration_date: new Date('2026-12-02'),
+      verdict: 'PASS',
+      calibration_points: [],
+      instrument: { name: 'Plunger Type Dial', id_code: 'ADTY19', companyId: 'comp-at-india' },
+    };
+
+    await service.generateCertificate(reviewedOnlyCal, 'admin-user-1', undefined, 'comp-at-india');
+    const revFooter: any = createPdfSpy.mock.calls[0][0].footer(1, 1);
+    const revCols = revFooter.stack[0].table.body[0];
+
+    expect(revCols[0].stack[1].text).toBe('Iviewsense');
+    expect(revCols[0].stack[2].text).toBe('Admin');
+    expect(revCols[1].stack[1].text).toBe('Iviewsense');
+    expect(revCols[1].stack[2].text).toBe('Reviewed By');
+    expect(revCols[2].stack[1].text).toBe('Approved By');
+    expect(revCols[2].stack[2].text).toBe(' ');
+
+    const revFooterJson = JSON.stringify(revFooter);
+    expect(revFooterJson).not.toContain('Quality Head');
+    expect(revFooterJson).not.toContain('Technical Director');
+    expect(revFooterJson).not.toContain('Calibration Reviewer');
+    expect(revFooterJson).not.toContain('Quality Manager');
+
+    // Case 2: Approved with legacy approver designation
+    const approvedCal: any = {
+      ...reviewedOnlyCal,
+      id: 'cal-approved',
+      approval_status: 'Approved',
+      approved_by: 'Nagesh Nuggekeri',
+      approved_by_designation: 'AGM-Quality',
+    };
+
+    await service.generateCertificate(approvedCal, 'admin-user-1', undefined, 'comp-at-india');
+    const appFooter: any = createPdfSpy.mock.calls[1][0].footer(1, 1);
+    const appCols = appFooter.stack[0].table.body[0];
+
+    expect(appCols[1].stack[1].text).toBe('Iviewsense');
+    expect(appCols[1].stack[2].text).toBe('Reviewed By');
+    expect(appCols[2].stack[1].text).toBe('Nagesh Nuggekeri');
+    expect(appCols[2].stack[2].text).toBe('Approved By');
+  });
+});
