@@ -59,6 +59,7 @@ export class CertificateService {
     calibration: Calibration,
     userId?: string,
     templateId?: string,
+    companyId?: string,
   ): Promise<Buffer> {
     let calibratedSig = calibration.calibrated_by_signature;
     if ((!calibratedSig || !calibratedSig.startsWith('data:image')) && calibration.calibrated_by) {
@@ -72,9 +73,21 @@ export class CertificateService {
       } catch (e) {}
     }
 
-    let reviewedSig = calibration.reviewed_by_signature;
-    const reviewedName = calibration.reviewed_by;
-    if ((!reviewedSig || !reviewedSig.startsWith('data:image')) && reviewedName) {
+    const isReviewed =
+      Boolean(
+        calibration.reviewed_by &&
+          calibration.reviewed_by.trim() !== '' &&
+          calibration.reviewed_by !== 'Pending Review',
+      ) &&
+      (calibration.approval_status === 'Reviewed' ||
+        calibration.approval_status === 'Approved' ||
+        (calibration as any).approval_status === 'APPROVED' ||
+        Boolean((calibration as any).reviewed_at) ||
+        Boolean(calibration.reviewed_by_signature) ||
+        Boolean(calibration.reviewed_by && calibration.reviewed_by !== 'Pending Review'));
+    let reviewedSig = isReviewed ? calibration.reviewed_by_signature : null;
+    const reviewedName = isReviewed ? calibration.reviewed_by : null;
+    if (isReviewed && (!reviewedSig || !reviewedSig.startsWith('data:image')) && reviewedName) {
       try {
         const u = await this.userRepository.findOne({
           where: { name: reviewedName },
@@ -87,11 +100,19 @@ export class CertificateService {
 
     const isApproved =
       calibration.approval_status === 'Approved' ||
+      (calibration as any).approval_status === 'APPROVED' ||
       Boolean((calibration as any).approved_at) ||
       (Boolean(calibration.approved_by) && calibration.approved_by !== 'Pending Approval');
-    let approvedSig = isApproved ? calibration.approved_by_signature : null;
-    const approvedName = isApproved ? calibration.approved_by : null;
-    if (isApproved && (!approvedSig || !approvedSig.startsWith('data:image')) && approvedName) {
+    const hasApproverName =
+      isApproved &&
+      Boolean(
+        calibration.approved_by &&
+          calibration.approved_by.trim() !== '' &&
+          calibration.approved_by !== 'Pending Approval',
+      );
+    let approvedSig = hasApproverName ? calibration.approved_by_signature : null;
+    const approvedName = hasApproverName ? calibration.approved_by : null;
+    if (hasApproverName && (!approvedSig || !approvedSig.startsWith('data:image')) && approvedName) {
       try {
         const u = await this.userRepository.findOne({
           where: [
@@ -119,7 +140,20 @@ export class CertificateService {
       (calibration.calibration_type || '').toLowerCase().includes('gauge');
     const rangeLabel = isGauge ? 'Specification' : 'Range';
 
-    // ── Resolve company header/footer ────────────────────────
+    // ── Resolve company settings & header/footer ────────────────────────
+    const resolvedCompanyId =
+      companyId ||
+      calibration.companyId ||
+      calibration.company?.id ||
+      (calibration.instrument as any)?.companyId ||
+      (calibration.created_by as any)?.companyId;
+    const resolvedUserId = userId || calibration.created_by?.id;
+
+    const companySettings =
+      resolvedCompanyId || resolvedUserId
+        ? await this.settingsService.findOne(resolvedUserId || '', resolvedCompanyId || '')
+        : null;
+
     let headerText = '';
     let footerText = '';
 
@@ -136,10 +170,9 @@ export class CertificateService {
         headerText = template.headerText || '';
         footerText = template.footerText || '';
       }
-    } else if (userId) {
-      const userSettings = await this.settingsService.findOneByUserId(userId);
-      headerText = userSettings?.reportConfig?.headerText || '';
-      footerText = userSettings?.reportConfig?.footerText || '';
+    } else if (companySettings?.reportConfig) {
+      headerText = companySettings.reportConfig.headerText || '';
+      footerText = companySettings.reportConfig.footerText || '';
     }
 
     // ── Fetch latest Calibration Template from database if linked ──
@@ -167,9 +200,11 @@ export class CertificateService {
       } catch (e) {}
     }
 
-    const certConfig = userId
-      ? (await this.settingsService.findOneByUserId(userId))?.certificateConfig
-      : null;
+    let certConfig = companySettings?.certificateConfig || null;
+    if (!certConfig && resolvedUserId && resolvedUserId !== companySettings?.userId) {
+      certConfig =
+        (await this.settingsService.findOneByUserId(resolvedUserId))?.certificateConfig || null;
+    }
     const headerCompanyName =
       certConfig?.headerCompanyName || 'Company Name';
     const headerCompanySubtitle =
@@ -2450,7 +2485,9 @@ export class CertificateService {
                           fontSize: Math.max(5.5, signatureFontSize - 0.5),
                         },
                     {
-                      text: calibration.reviewed_by || 'Reviewed By',
+                      text: isReviewed
+                        ? (calibration.reviewed_by || 'Reviewed By')
+                        : 'Reviewed By',
                       alignment: 'center',
                       bold: true,
                       fontSize: signatureFontSize,
@@ -2459,9 +2496,7 @@ export class CertificateService {
                       noWrap: true,
                     },
                     {
-                      text:
-                        calibration.reviewed_by_designation ||
-                        'Calibration Reviewer',
+                      text: isReviewed ? 'Reviewed By' : ' ',
                       alignment: 'center',
                       fontSize: Math.max(5.5, signatureFontSize - 0.8),
                       color: '#475569',
@@ -2487,10 +2522,9 @@ export class CertificateService {
                           fontSize: Math.max(5.5, signatureFontSize - 0.5),
                         },
                     {
-                      text:
-                        isApproved
-                          ? (calibration.approved_by || 'Approved By')
-                          : 'Approved By',
+                      text: hasApproverName
+                        ? (calibration.approved_by || 'Approved By')
+                        : 'Approved By',
                       alignment: 'center',
                       bold: true,
                       fontSize: signatureFontSize,
@@ -2499,9 +2533,7 @@ export class CertificateService {
                       noWrap: true,
                     },
                     {
-                      text:
-                        calibration.approved_by_designation ||
-                        'Quality Manager / Approver',
+                      text: hasApproverName ? 'Approved By' : ' ',
                       alignment: 'center',
                       fontSize: Math.max(5.5, signatureFontSize - 0.8),
                       color: '#475569',

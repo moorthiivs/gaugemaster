@@ -149,7 +149,7 @@ export default function CalibrationApprovalList() {
   const [reviewerRemarks, setReviewerRemarks] = useState("");
   const [approverRemarks, setApproverRemarks] = useState("");
   const [reviewerName, setReviewerName] = useState(user?.name || "");
-  const [reviewerDesignation, setReviewerDesignation] = useState("Calibration Reviewer");
+  const [reviewerDesignation, setReviewerDesignation] = useState("Reviewed By");
   const [reviewerSignature, setReviewerSignature] = useState(user?.name || "");
   const [submitting, setSubmitting] = useState(false);
 
@@ -227,8 +227,8 @@ export default function CalibrationApprovalList() {
     try {
       await httpClient.post(`/calibrations/${selectedRecord.id}/review`, {
         reviewerId: user?.id,
-        reviewerName: user?.name || reviewerName || "Reviewer",
-        reviewerDesignation: getRoleName(user?.role) || reviewerDesignation || "Calibration Reviewer",
+        reviewerName: user?.name || reviewerName || "Reviewed By",
+        reviewerDesignation: "Reviewed By",
         signature: (user as any)?.signature || reviewerSignature || undefined,
         remarks: reviewerRemarks.trim() || undefined,
       });
@@ -264,8 +264,8 @@ export default function CalibrationApprovalList() {
     try {
       await httpClient.post(`/calibrations/${selectedRecord.id}/approve`, {
         approverId: user?.id,
-        approverName: user?.name || "Quality Manager",
-        approverDesignation: getRoleName(user?.role) || "Quality Manager / Approver",
+        approverName: user?.name || "Approved By",
+        approverDesignation: "Approved By",
         signature: (user as any)?.signature || undefined,
         approverRemarks: approverRemarks.trim() || undefined,
       });
@@ -953,8 +953,7 @@ export default function CalibrationApprovalList() {
                 <div className="flex-1">
                   <div className="flex items-center justify-between">
                     <span className="font-semibold">
-                      Reviewed & Recommended by: {selectedRecord.reviewed_by}
-                      {selectedRecord.reviewed_by_designation ? ` (${selectedRecord.reviewed_by_designation})` : " (Reviewer)"}
+                      Reviewed By: {selectedRecord.reviewed_by}
                     </span>
                     {selectedRecord.reviewed_at && (
                       <span className="text-[11px] text-muted-foreground font-mono">
@@ -984,8 +983,7 @@ export default function CalibrationApprovalList() {
                 <div className="flex-1">
                   <div className="flex items-center justify-between">
                     <span className="font-semibold">
-                      Approved & Released by: {selectedRecord.approved_by}
-                      {selectedRecord.approved_by_designation ? ` (${selectedRecord.approved_by_designation})` : " (Approver)"}
+                      Approved By: {selectedRecord.approved_by}
                     </span>
                     {selectedRecord.approved_at && (
                       <span className="text-[11px] text-muted-foreground font-mono">
@@ -1433,7 +1431,7 @@ export default function CalibrationApprovalList() {
                         </>
                       ) : (
                         <Badge variant="secondary" className="text-xs py-1.5 px-3 text-muted-foreground">
-                          Awaiting Calibration Reviewer
+                          Pending Review
                         </Badge>
                       )}
                     </>
@@ -1562,9 +1560,9 @@ export default function CalibrationApprovalList() {
               </span>
             </div>
             <div className="flex justify-between items-center">
-              <span className="text-muted-foreground font-medium">Reviewer:</span>
+              <span className="text-muted-foreground font-medium">Reviewed By:</span>
               <span className="font-semibold text-blue-700 dark:text-blue-400">
-                {user?.name || "Calibration Reviewer"} ({getRoleName(user?.role) || "Reviewer"})
+                {user?.name || "Reviewed By"}
               </span>
             </div>
           </div>
@@ -1637,7 +1635,6 @@ export default function CalibrationApprovalList() {
                 <span className="text-muted-foreground font-medium">Reviewed By:</span>
                 <span className="font-semibold text-blue-700 dark:text-blue-400 text-xs">
                   {selectedRecord.reviewed_by}
-                  {selectedRecord.reviewed_by_designation ? ` (${selectedRecord.reviewed_by_designation})` : ""}
                 </span>
               </div>
             )}
@@ -1658,9 +1655,9 @@ export default function CalibrationApprovalList() {
 
             {/* Approver identity */}
             <div className="flex justify-between items-center">
-              <span className="text-muted-foreground font-medium">Approver:</span>
+              <span className="text-muted-foreground font-medium">Approved By:</span>
               <span className="font-semibold text-emerald-700 dark:text-emerald-400 text-xs">
-                {user?.name || "Quality Manager"} ({getRoleName(user?.role) || "Approver"})
+                {user?.name || "Approved By"}
               </span>
             </div>
           </div>
