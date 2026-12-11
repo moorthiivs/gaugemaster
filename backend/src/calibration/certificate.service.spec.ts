@@ -225,4 +225,92 @@ describe('CertificateService & CalibrationController (Company Certificate Config
     expect(appCols[2].stack[1].text).toBe('Nagesh Nuggekeri');
     expect(appCols[2].stack[2].text).toBe('Approved By');
   });
+
+  it('re-evaluates stale "-" status cells when status column has an active formula (code-only healing for saved records)', async () => {
+    mockSettingsService.findOne.mockResolvedValue({
+      userId: 'admin-user-1',
+      companyId: 'comp-at-india',
+      certificateConfig: atIndiaCompanyConfig,
+    });
+    const createPdfSpy = jest.spyOn(PdfPrinter.prototype, 'createPdfKitDocument');
+
+    const calWithStaleDash: any = {
+      id: 'cal-flatness-00367',
+      certificate_number: 'CAL/CERT/2026/00367',
+      companyId: 'comp-at-india',
+      calibration_date: new Date('2026-11-23'),
+      verdict: 'PASS',
+      approval_status: 'Calibration Completed',
+      is_canvas_template: true,
+      layout_blocks: [
+        {
+          id: 'table_1',
+          type: 'table_grid',
+          title: 'Calibration measuring anvils',
+          tolerance: 0.005,
+          decimal_places: 3,
+          columns: [
+            { id: 'sl_no', type: 'number', label: 'SL.NO.' },
+            { id: 'std_value', type: 'number', label: 'Std.value in mm' },
+            { id: 'read_1', type: 'reading', label: '1' },
+            { id: 'read_2', type: 'reading', label: '2' },
+            { id: 'avg', type: 'formula', label: 'Avg', formula: '(read_1 + read_2) / 2' },
+            {
+              id: 'judgement',
+              role: 'JUDGEMENT',
+              type: 'status',
+              label: 'Judgement',
+              formula: 'IF(ISBLANK(avg), "-", IF(ABS(error) <= tolerance, "PASS", "FAIL"))',
+            },
+          ],
+          rows: [
+            { sl_no: '1', std_value: '25.000', read_1: '', read_2: '', avg: '-', judgement: '-', status: '-' },
+          ],
+        },
+        {
+          id: 'split_row_1',
+          type: 'split_row',
+          children: [
+            {
+              id: 'table_2',
+              type: 'table_grid',
+              title: 'Flatness of the anvils',
+              tolerance: 0.001,
+              decimal_places: 4,
+              columns: [
+                { id: 'std_spec', role: 'SPECIFICATION', type: 'nominal', label: 'Std spec.' },
+                { id: 'actual', role: 'READING', type: 'reading', label: 'Actual' },
+                { id: 'error', role: 'CALCULATED', type: 'formula', label: 'Error', formula: 'actual - std_spec' },
+                {
+                  id: 'judge',
+                  role: 'JUDGEMENT',
+                  type: 'status',
+                  label: 'Judge.',
+                  formula: 'IF(ISBLANK(avg), "-", IF(ABS(error) <= tolerance, "PASS", "FAIL"))',
+                },
+              ],
+              rows: [
+                { std_spec: '0.0000', actual: '0.0010', error: '+0.0010', judge: '-', status: '-', judgement: '-' },
+              ],
+            },
+          ],
+        },
+      ],
+      instrument: {
+        name: 'Digital External Micrometer',
+        id_code: '45126833',
+        least_count: '0.001mm',
+        device_type: 'Instrument',
+        companyId: 'comp-at-india',
+      },
+    };
+
+    const pdfBuffer = await service.generateCertificate(calWithStaleDash, 'admin-user-1', undefined, 'comp-at-india');
+    expect(Buffer.isBuffer(pdfBuffer)).toBe(true);
+
+    const docDefStr = JSON.stringify(createPdfSpy.mock.calls[0][0].content);
+    expect(docDefStr).toContain('Flatness of the anvils');
+    expect(docDefStr).toContain('"PASS"');
+    expect(docDefStr).not.toContain('"OK"');
+  });
 });

@@ -516,5 +516,100 @@ describe('Authoritative Metrology & Formula Engine (Backend)', () => {
       expect(res.passCount).toBe(1);
     });
   });
+
+  describe('Single-Reading Tables Referencing ISBLANK(avg) Without avg Column', () => {
+    const buildFlatnessBlocks = (actualVal: string) => [
+      {
+        id: 'split_1',
+        type: 'split_row',
+        children: [
+          {
+            id: 'table_2',
+            type: 'table_grid',
+            title: 'Flatness of the anvils',
+            tolerance: 0.001,
+            decimal_places: 4,
+            columns: [
+              { id: 'std_spec', role: 'SPECIFICATION', type: 'nominal', label: 'Std spec.' },
+              { id: 'actual', role: 'READING', type: 'reading', label: 'Actual' },
+              { id: 'error', role: 'CALCULATED', type: 'formula', label: 'Error', formula: 'actual - std_spec' },
+              {
+                id: 'judge',
+                role: 'JUDGEMENT',
+                type: 'status',
+                label: 'Judge.',
+                formula: 'IF(ISBLANK(avg), "-", IF(ABS(error) <= tolerance, "PASS", "FAIL"))',
+              },
+            ],
+            rows: [{ std_spec: '0.0000', actual: actualVal }],
+          },
+        ],
+      },
+    ];
+
+    it('evaluates PASS when a single-reading table without avg column has reading within tolerance', () => {
+      const res = recalculateCalibrationLayoutBlocks(buildFlatnessBlocks('0.0010'));
+      const flatnessRow = res.layoutBlocks[0].children[0].rows[0];
+
+      expect(res.overallVerdict).toBe('PASS');
+      expect(res.passCount).toBe(1);
+      expect(res.failCount).toBe(0);
+      expect(flatnessRow.error).toBe('+0.0010');
+      expect(flatnessRow.judge).toBe('PASS');
+      expect(flatnessRow.status).toBe('PASS');
+      expect(flatnessRow.judgement).toBe('PASS');
+    });
+
+    it('evaluates FAIL when a single-reading table without avg column exceeds tolerance', () => {
+      const res = recalculateCalibrationLayoutBlocks(buildFlatnessBlocks('0.0020'));
+      const flatnessRow = res.layoutBlocks[0].children[0].rows[0];
+
+      expect(res.overallVerdict).toBe('FAIL');
+      expect(res.failCount).toBe(1);
+      expect(flatnessRow.judge).toBe('FAIL');
+      expect(flatnessRow.status).toBe('FAIL');
+    });
+
+    it('preserves "-" when the single reading is genuinely blank or "-"', () => {
+      const resBlank = recalculateCalibrationLayoutBlocks(buildFlatnessBlocks(''));
+      expect(resBlank.layoutBlocks[0].children[0].rows[0].judge).toBe('-');
+
+      const resDash = recalculateCalibrationLayoutBlocks(buildFlatnessBlocks('-'));
+      expect(resDash.layoutBlocks[0].children[0].rows[0].judge).toBe('-');
+    });
+
+    it('still keeps "-" for tables WITH an explicit avg column when trial inputs are blank', () => {
+      const anvilBlocks = [
+        {
+          id: 'table_1',
+          type: 'table_grid',
+          title: 'Calibration measuring anvils',
+          tolerance: 0.005,
+          decimal_places: 3,
+          columns: [
+            { id: 'sl_no', role: 'METADATA', type: 'number', label: 'SL.NO.' },
+            { id: 'std_value', role: 'NOMINAL', type: 'number', label: 'Std.value in mm' },
+            { id: 'read_1', role: 'READING', type: 'reading', label: '1' },
+            { id: 'read_2', role: 'READING', type: 'reading', label: '2' },
+            { id: 'read_3', role: 'READING', type: 'reading', label: '3' },
+            { id: 'read_4', role: 'READING', type: 'reading', label: '4' },
+            { id: 'read_5', role: 'READING', type: 'reading', label: '5' },
+            { id: 'avg', role: 'CALCULATED', type: 'formula', label: 'Avg', formula: '(read_1 + read_2 + read_3 + read_4 + read_5) / 5' },
+            { id: 'deviation', role: 'CALCULATED', type: 'formula', label: 'Deviation Error in mm', formula: 'avg - std_value' },
+            { id: 'judgement', role: 'JUDGEMENT', type: 'status', label: 'Judgement', formula: 'IF(ISBLANK(avg), "-", IF(ABS(error) <= tolerance, "PASS", "FAIL"))' },
+          ],
+          rows: [
+            { sl_no: '1', std_value: '25.000', read_1: '', read_2: '', read_3: '', read_4: '', read_5: '', avg: '-', deviation: '-', judgement: '-' },
+            { sl_no: '2', std_value: '27.500', read_1: '27.500', read_2: '27.500', read_3: '27.500', read_4: '27.500', read_5: '27.500', avg: '-', deviation: '-', judgement: '-' },
+          ],
+        },
+      ];
+
+      const res = recalculateCalibrationLayoutBlocks(anvilBlocks);
+      expect(res.layoutBlocks[0].rows[0].judgement).toBe('-');
+      expect(res.layoutBlocks[0].rows[1].avg).toBe('27.500');
+      expect(res.layoutBlocks[0].rows[1].judgement).toBe('PASS');
+    });
+  });
 });
 

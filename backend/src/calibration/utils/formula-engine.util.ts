@@ -1334,6 +1334,34 @@ export function buildRowEvaluationContext(
   if (actualVal !== undefined && isNaN(actualVal)) actualVal = undefined;
   const hasReading = actualVal !== undefined;
 
+  const hasExplicitAvgCol = columns.some(
+    (c) => c && /^(avg|average)$/i.test(String(c.id || '').trim()),
+  );
+  const resolvedFallbackAvg =
+    trialValues.length > 0
+      ? actualVal
+      : !hasExplicitAvgCol
+      ? hasReading
+        ? actualVal
+        : ''
+      : !isBlankValue(row.avg)
+      ? row.avg
+      : !isBlankValue(row.average)
+      ? row.average
+      : '';
+  const resolvedFallbackAverage =
+    trialValues.length > 0
+      ? actualVal
+      : !hasExplicitAvgCol
+      ? hasReading
+        ? actualVal
+        : ''
+      : !isBlankValue(row.average)
+      ? row.average
+      : !isBlankValue(row.avg)
+      ? row.avg
+      : '';
+
   const valuesMap: Record<string, any> = {
     nominal: nom,
     nom: nom,
@@ -1360,8 +1388,8 @@ export function buildRowEvaluationContext(
     Actual: hasReading ? actualVal : '',
     reading: hasReading ? actualVal : '',
     Reading: hasReading ? actualVal : '',
-    avg: trialValues.length > 0 ? actualVal : (row.avg ?? ''),
-    average: trialValues.length > 0 ? actualVal : (row.average ?? ''),
+    avg: resolvedFallbackAvg,
+    average: resolvedFallbackAverage,
     error: hasReading ? actualVal! - nom : (row.error ?? ''),
     deviation: hasReading ? actualVal! - nom : (row.deviation ?? ''),
     MPE: tolerance,
