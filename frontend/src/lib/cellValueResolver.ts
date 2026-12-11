@@ -87,34 +87,45 @@ export function resolveCertificateCellValue(
     /judg|verdict|status/i.test(colLabelLower);
 
   if (isStatusCol) {
-    // 2a. Check if direct cell has non-empty value
-    if (rawCell !== undefined && rawCell !== null && String(rawCell).trim() !== "") {
-      return String(rawCell).trim();
-    }
-    // 2b. Check row fallback status properties
-    const fallbackStatus = row.judgement ?? row.status ?? row.verdict ?? row.result;
-    if (fallbackStatus !== undefined && fallbackStatus !== null && String(fallbackStatus).trim() !== "") {
-      return String(fallbackStatus).trim();
-    }
-    // 2c. If explicit formula exists, evaluate it
+    const isManualJudgement = Boolean(col.isManualJudgement) || col.judgementMode === "manual";
     const effectiveStatusFormula =
       (row._cellFormulas && row._cellFormulas[col.id]) ||
       (row.cellFormulas && row.cellFormulas[col.id]) ||
       (typeof rawCell === "string" && rawCell.trim().startsWith("=") ? rawCell : undefined) ||
       col.customFormula ||
       col.formula;
-
-    if (
-      effectiveStatusFormula &&
+    const canEvalStatusFormula =
+      !isManualJudgement &&
       typeof effectiveStatusFormula === "string" &&
       effectiveStatusFormula.trim().length > 0 &&
-      options?.evalFormula
-    ) {
-      const formulaRes = options.evalFormula(effectiveStatusFormula, row, tolerance, colDec);
+      Boolean(options?.evalFormula);
+
+    const trimmedRaw = rawCell !== undefined && rawCell !== null ? String(rawCell).trim() : "";
+
+    // 2a. Check if direct cell has non-empty value (re-evaluate "-" when a formula exists so stale dashes self-heal on live renders)
+    if (trimmedRaw !== "" && !trimmedRaw.startsWith("=") && (trimmedRaw !== "-" || !canEvalStatusFormula)) {
+      return trimmedRaw;
+    }
+
+    // 2b. Check row fallback status properties
+    const fallbackStatus = row.judgement ?? row.status ?? row.verdict ?? row.result;
+    const trimmedFallback =
+      fallbackStatus !== undefined && fallbackStatus !== null ? String(fallbackStatus).trim() : "";
+    if (trimmedFallback !== "" && (trimmedFallback !== "-" || !canEvalStatusFormula)) {
+      return trimmedFallback;
+    }
+
+    // 2c. If explicit formula exists, evaluate it
+    if (canEvalStatusFormula) {
+      const formulaRes = options!.evalFormula!(effectiveStatusFormula, row, tolerance, colDec);
       if (formulaRes !== undefined && formulaRes !== null && String(formulaRes).trim() !== "") {
         return String(formulaRes).trim();
       }
+      if (trimmedRaw === "-" || trimmedFallback === "-") {
+        return "-";
+      }
     }
+
     // 2d. Default for status column
     return "OK";
   }
