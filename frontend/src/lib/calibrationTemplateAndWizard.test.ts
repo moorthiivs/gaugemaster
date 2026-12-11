@@ -331,6 +331,52 @@ async function runTestSuite() {
   const resSlNo = resolveCertificateCellValue(testRowWithPointNo, slNoCol);
   assert("5.5c SL.NO continues to resolve to point_number 3", resSlNo === "3", resSlNo);
 
+  // 5.6 Stale "-" status with an active formula re-evaluates dynamically in Preview/Approval
+  const flatnessCols = [
+    { id: "std_spec", type: "nominal", label: "Std spec." },
+    { id: "actual", type: "reading", label: "Actual" },
+    { id: "error", type: "formula", label: "Error", formula: "actual - std_spec" },
+    {
+      id: "judge",
+      type: "status",
+      role: "JUDGEMENT",
+      label: "Judge.",
+      formula: 'IF(ISBLANK(avg), "-", IF(ABS(error) <= tolerance, "PASS", "FAIL"))',
+    },
+  ];
+  const staleFlatnessRow = { std_spec: "0.0000", actual: "0.0010", error: "+0.0010", judge: "-", status: "-", judgement: "-" };
+  const healedJudge = resolveCertificateCellValue(staleFlatnessRow, flatnessCols[3], {
+    tableTolerance: 0.001,
+    tableDecimals: 4,
+    evalFormula: (f, r, tol, dec) => {
+      const ctx = buildRowContext(r, flatnessCols, tol, dec);
+      return evaluateFormulaExpression(f, ctx, dec).formatted;
+    },
+  });
+  assert("5.6a Stale '-' Judge on Flatness with actual=0.0010 resolves to 'PASS'", healedJudge === "PASS", healedJudge);
+
+  const blankFlatnessRow = { std_spec: "0.0000", actual: "-", error: "-", judge: "-", status: "-", judgement: "-" };
+  const keptDashOnBlank = resolveCertificateCellValue(blankFlatnessRow, flatnessCols[3], {
+    tableTolerance: 0.001,
+    tableDecimals: 4,
+    evalFormula: (f, r, tol, dec) => {
+      const ctx = buildRowContext(r, flatnessCols, tol, dec);
+      return evaluateFormulaExpression(f, ctx, dec).formatted;
+    },
+  });
+  assert("5.6b Truly blank Flatness row still resolves to '-'", keptDashOnBlank === "-", keptDashOnBlank);
+
+  const manualDashJudge = resolveCertificateCellValue(
+    staleFlatnessRow,
+    { ...flatnessCols[3], isManualJudgement: true },
+    {
+      tableTolerance: 0.001,
+      tableDecimals: 4,
+      evalFormula: () => "PASS",
+    }
+  );
+  assert("5.6c Manual judgement '-' is preserved verbatim", manualDashJudge === "-", manualDashJudge);
+
   // ============================================================================
   // SUITE 6: PRODUCTION REGRESSION INVARIANT SWEEP (ALL 67 DB TEMPLATES)
   // ============================================================================

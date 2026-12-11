@@ -1141,24 +1141,37 @@ export class CertificateService {
           /judg|verdict|status/i.test(colLabelLower);
 
         if (isStatusCol) {
-          if (rawCell !== undefined && rawCell !== null && String(rawCell).trim() !== '' && !(typeof rawCell === 'string' && rawCell.trim().startsWith('='))) {
-            return String(rawCell).trim();
-          }
-          const fallbackStatus = row.judgement ?? row.status ?? row.verdict ?? row.result;
-          if (fallbackStatus !== undefined && fallbackStatus !== null && String(fallbackStatus).trim() !== '') {
-            return String(fallbackStatus).trim();
-          }
+          const isManualJudgement = Boolean(col.isManualJudgement) || col.judgementMode === 'manual';
           const effectiveStatusFormula =
             (row._cellFormulas && row._cellFormulas[col.id]) ||
             (row.cellFormulas && row.cellFormulas[col.id]) ||
             (typeof rawCell === 'string' && rawCell.trim().startsWith('=') ? rawCell : undefined) ||
             col.customFormula ||
             col.formula;
+          const canEvalStatusFormula =
+            !isManualJudgement &&
+            typeof effectiveStatusFormula === 'string' &&
+            effectiveStatusFormula.trim().length > 0;
 
-          if (effectiveStatusFormula && typeof effectiveStatusFormula === 'string' && effectiveStatusFormula.trim().length > 0) {
+          const trimmedRaw = rawCell !== undefined && rawCell !== null ? String(rawCell).trim() : '';
+          if (trimmedRaw !== '' && !trimmedRaw.startsWith('=') && (trimmedRaw !== '-' || !canEvalStatusFormula)) {
+            return trimmedRaw;
+          }
+
+          const fallbackStatus = row.judgement ?? row.status ?? row.verdict ?? row.result;
+          const trimmedFallback =
+            fallbackStatus !== undefined && fallbackStatus !== null ? String(fallbackStatus).trim() : '';
+          if (trimmedFallback !== '' && (trimmedFallback !== '-' || !canEvalStatusFormula)) {
+            return trimmedFallback;
+          }
+
+          if (canEvalStatusFormula) {
             const fRes = evalRowFormula(effectiveStatusFormula, row, tblTolerance, dec, col, columns);
-            if (fRes !== undefined && fRes !== null && String(fRes).trim() !== '' && fRes !== '-') {
+            if (fRes !== undefined && fRes !== null && String(fRes).trim() !== '') {
               return String(fRes).trim();
+            }
+            if (trimmedRaw === '-' || trimmedFallback === '-') {
+              return '-';
             }
           }
           return 'OK';
