@@ -23,6 +23,7 @@ export interface TemplatePackageSpec {
   acceptance_criteria?: any;
   remarks?: string;
   standard_reference?: string;
+  show_standard_reference?: boolean | null;
   procedure_reference?: string;
   procedure_no?: string;
   procedure_name?: string;
@@ -120,6 +121,7 @@ export class TemplateExportService {
         diagram_image_alignment: tpl.diagram_image_alignment,
         remarks: tpl.remarks,
         standard_reference: tpl.standard_reference,
+        show_standard_reference: tpl.show_standard_reference ?? null,
         procedure_reference: tpl.procedure_reference,
         procedure_no: tpl.procedure_no,
         procedure_name: tpl.procedure_name,

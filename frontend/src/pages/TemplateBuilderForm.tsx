@@ -110,6 +110,12 @@ import { TableAuditModal } from "@/components/calibration/template-management/Ta
 import { GeneratedTemplateResult } from "@/lib/geminiService";
 import { CanvasRowData, SplitRowBlock } from "@/types/template";
 import { CertificatePreview } from "@/components/calibration/CertificatePreview";
+import {
+  fetchCertificateConfig,
+  getCachedCertificateConfig,
+  resolveShowStandardReference,
+  CertificateVisibilityConfig,
+} from "@/lib/certificateConfig";
 import { TimePicker, DurationPicker } from "@/components/ui/time-picker";
 import { DatePicker } from "@/components/ui/year-month-date-picker";
 import { SlidersHorizontal, LayoutGrid } from "lucide-react";
@@ -522,6 +528,14 @@ export default function TemplateBuilderForm() {
 
   const [remarks, setRemarks] = useState("");
   const [standardReference, setStandardReference] = useState("");
+  const [showStandardReferenceOverride, setShowStandardReferenceOverride] = useState<boolean | null>(null);
+  const [companyCertConfig, setCompanyCertConfig] = useState<CertificateVisibilityConfig | null>(() =>
+    getCachedCertificateConfig(user?.companyId),
+  );
+  const effectiveShowStandardReference = resolveShowStandardReference(
+    showStandardReferenceOverride,
+    companyCertConfig,
+  );
   const [procedureReference, setProcedureReference] = useState("");
   const [procedureNo, setProcedureNo] = useState("");
   const [procedureName, setProcedureName] = useState("");
@@ -1044,6 +1058,22 @@ export default function TemplateBuilderForm() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isFullWindowPage]);
 
+  // Fetch company certificate visibility config
+  useEffect(() => {
+    const cached = getCachedCertificateConfig(user?.companyId);
+    if (cached) setCompanyCertConfig(cached);
+    if (!user?.id) return;
+    let cancelled = false;
+    fetchCertificateConfig(user.id, user.companyId)
+      .then((cfg) => {
+        if (!cancelled && cfg) setCompanyCertConfig(cfg);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id, user?.companyId]);
+
   // Fetch existing templates for current company to validate unique template names
   useEffect(() => {
     if (!user?.id) return;
@@ -1074,9 +1104,11 @@ export default function TemplateBuilderForm() {
           tpl.environmental_defaults?.soaking_end_time || "",
         );
         setRemarks(tpl.remarks || "");
-        setStandardReference(
-          (tpl as any).standard_reference ||
-            "Standard calibration per ISO/IEC 17025",
+        setStandardReference((tpl as any).standard_reference || "");
+        setShowStandardReferenceOverride(
+          typeof (tpl as any).show_standard_reference === "boolean"
+            ? (tpl as any).show_standard_reference
+            : null,
         );
         const loadedProcNo = (tpl as any).procedure_no || (tpl as any).procedureNo || tpl.procedure_reference || "";
         setProcedureNo(loadedProcNo);
@@ -1297,6 +1329,7 @@ export default function TemplateBuilderForm() {
         diagram_image_alignment: diagramAlignment,
         remarks,
         standard_reference: standardReference,
+        show_standard_reference: showStandardReferenceOverride,
         procedure_reference: procedureNo ? procedureNo.trim() : null,
         procedure_no: procedureNo ? procedureNo.trim() : null,
         procedure_name: procedureName ? procedureName.trim() : null,
@@ -1943,18 +1976,52 @@ export default function TemplateBuilderForm() {
 
                         <div className="space-y-1.5">
                           <Label className="text-xs">
-                            Standard Reference / Guideline
+                            Standard Reference on Certificate
                           </Label>
-                          <Input
-                            placeholder="Standard calibration per ISO/IEC 17025"
-                            value={standardReference}
-                            onChange={(e) => {
-                              setStandardReference(e.target.value);
+                          <Select
+                            value={
+                              showStandardReferenceOverride === null
+                                ? "inherit"
+                                : showStandardReferenceOverride
+                                ? "show"
+                                : "hide"
+                            }
+                            onValueChange={(val) => {
+                              setShowStandardReferenceOverride(
+                                val === "inherit" ? null : val === "show",
+                              );
                               markDirty();
                             }}
-                            className="text-xs font-medium"
-                          />
+                          >
+                            <SelectTrigger className="text-xs h-8">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="inherit">
+                                Follow Company Setting ({companyCertConfig?.showStandardReference ? "Currently Enabled" : "Hidden / Non-NABL"})
+                              </SelectItem>
+                              <SelectItem value="show">Always Show on Certificate</SelectItem>
+                              <SelectItem value="hide">Always Hide on Certificate</SelectItem>
+                            </SelectContent>
+                          </Select>
                         </div>
+
+                        {effectiveShowStandardReference && (
+                          <div className="space-y-1.5">
+                            <Label className="text-xs">
+                              Standard Reference / Guideline
+                            </Label>
+                            <Input
+                              placeholder="Standard calibration per ISO/IEC 17025"
+                              value={standardReference}
+                              onChange={(e) => {
+                                setStandardReference(e.target.value);
+                                markDirty();
+                              }}
+                              className="text-xs font-medium"
+                            />
+                          </div>
+                        )}
 
                         <div className="space-y-1.5">
                           <Label className="text-xs">
@@ -2085,20 +2152,22 @@ export default function TemplateBuilderForm() {
                               className="text-xs h-8"
                             />
                           </div>
-                          <div className="space-y-1.5">
-                            <Label className="text-tiny text-muted-foreground">
-                              Standard Reference (Governing Norm)
-                            </Label>
-                            <Input
-                              placeholder="e.g., IS 4213-1991 or ISO/IEC 17025"
-                              value={standardReference}
-                              onChange={(e) => {
-                                setStandardReference(e.target.value);
-                                markDirty();
-                              }}
-                              className="text-xs h-8"
-                            />
-                          </div>
+                          {effectiveShowStandardReference && (
+                            <div className="space-y-1.5">
+                              <Label className="text-tiny text-muted-foreground">
+                                Standard Reference (Governing Norm)
+                              </Label>
+                              <Input
+                                placeholder="e.g., IS 4213-1991 or ISO/IEC 17025"
+                                value={standardReference}
+                                onChange={(e) => {
+                                  setStandardReference(e.target.value);
+                                  markDirty();
+                                }}
+                                className="text-xs h-8"
+                              />
+                            </div>
+                          )}
                           <div className="grid grid-cols-2 gap-2">
                             <div className="space-y-1">
                               <Label className="text-tiny text-muted-foreground">
@@ -4415,17 +4484,48 @@ export default function TemplateBuilderForm() {
                         />
                       </div>
                       <div className="space-y-1">
-                        <Label className="text-tiny">Standard Reference (Governing Norm)</Label>
-                        <Input
-                          value={standardReference}
-                          onChange={(e) => {
-                            setStandardReference(e.target.value);
+                        <Label className="text-tiny">Standard Reference Visibility</Label>
+                        <Select
+                          value={
+                            showStandardReferenceOverride === null
+                              ? "inherit"
+                              : showStandardReferenceOverride
+                              ? "show"
+                              : "hide"
+                          }
+                          onValueChange={(val) => {
+                            setShowStandardReferenceOverride(
+                              val === "inherit" ? null : val === "show",
+                            );
                             markDirty();
                           }}
-                          placeholder="e.g. IS 4213-1991 or ISO/IEC 17025"
-                          className="text-xs h-8 font-medium"
-                        />
+                        >
+                          <SelectTrigger className="text-xs h-8 font-medium">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="inherit">
+                              Follow Company ({companyCertConfig?.showStandardReference ? "Enabled" : "Hidden"})
+                            </SelectItem>
+                            <SelectItem value="show">Always Show</SelectItem>
+                            <SelectItem value="hide">Always Hide</SelectItem>
+                          </SelectContent>
+                        </Select>
                       </div>
+                      {effectiveShowStandardReference && (
+                        <div className="space-y-1">
+                          <Label className="text-tiny">Standard Reference (Governing Norm)</Label>
+                          <Input
+                            value={standardReference}
+                            onChange={(e) => {
+                              setStandardReference(e.target.value);
+                              markDirty();
+                            }}
+                            placeholder="e.g. IS 4213-1991 or ISO/IEC 17025"
+                            className="text-xs h-8 font-medium"
+                          />
+                        </div>
+                      )}
                     </div>
                   </CardContent>
                 </Card>
@@ -5051,18 +5151,20 @@ export default function TemplateBuilderForm() {
                         </div>
                       </div>
 
-                      <div className="pt-2.5 border-t flex items-center justify-between text-xxs text-muted-foreground">
-                        <span className="flex items-center gap-1.5">
-                          <ShieldCheck className="w-3.5 h-3.5 text-blue-500" />
-                          <span>Governing SOP Standard:</span>
-                        </span>
-                        <span
-                          className="font-mono font-medium text-foreground bg-muted/60 px-2 py-0.5 rounded border text-xxs truncate max-w-[220px]"
-                          title={standardReference || "Configured in Certificate Layout > Calibration Procedure (SOP)"}
-                        >
-                          {standardReference || "Configured in Certificate Layout (SOP)"}
-                        </span>
-                      </div>
+                      {effectiveShowStandardReference && (
+                        <div className="pt-2.5 border-t flex items-center justify-between text-xxs text-muted-foreground">
+                          <span className="flex items-center gap-1.5">
+                            <ShieldCheck className="w-3.5 h-3.5 text-blue-500" />
+                            <span>Governing SOP Standard:</span>
+                          </span>
+                          <span
+                            className="font-mono font-medium text-foreground bg-muted/60 px-2 py-0.5 rounded border text-xxs truncate max-w-[220px]"
+                            title={standardReference || "Configured in Certificate Layout > Calibration Procedure (SOP)"}
+                          >
+                            {standardReference || "Configured in Certificate Layout (SOP)"}
+                          </span>
+                        </div>
+                      )}
                     </CardContent>
                   </Card>
 
@@ -5322,9 +5424,8 @@ export default function TemplateBuilderForm() {
                 acceptance_criteria_rev: acceptanceCriteriaRev || undefined,
                 acceptance_criteria_reference:
                   acceptanceCriteriaReference || undefined,
-                standard_reference:
-                  standardReference ||
-                  "Standard calibration per ISO/IEC 17025",
+                standard_reference: standardReference || undefined,
+                template_show_standard_reference: showStandardReferenceOverride,
                 is_canvas_template: true,
                 layout_blocks: layoutBlocks,
                 calibration_points: points,
@@ -5420,6 +5521,8 @@ export default function TemplateBuilderForm() {
         acceptanceCriteriaDate={acceptanceCriteriaDate}
         acceptanceCriteriaRev={acceptanceCriteriaRev}
         acceptanceCriteriaReference={acceptanceCriteriaReference}
+        standardReference={standardReference}
+        showStandardReferenceOverride={showStandardReferenceOverride}
       />
 
       {/* Table Audit Modal */}

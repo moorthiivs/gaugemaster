@@ -111,6 +111,7 @@ export class Setting {
         signatureImageWidth?: number;
         signatureImageHeight?: number;
         tableGap?: number;
+        showStandardReference?: boolean;
     };
 
     @Column({ type: "jsonb", nullable: true })

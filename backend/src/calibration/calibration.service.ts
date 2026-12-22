@@ -1551,6 +1551,7 @@ export class CalibrationService implements OnModuleInit {
       .take(pageSize);
 
     const [data, total] = await qb.getManyAndCount();
+    await this.attachTemplateDisplayFlags(data);
 
     return {
       data,
@@ -1559,6 +1560,71 @@ export class CalibrationService implements OnModuleInit {
       pageSize,
       totalPages: Math.ceil(total / pageSize),
     };
+  }
+
+  private async attachTemplateDisplayFlags<T extends Calibration>(records: T[]): Promise<T[]> {
+    if (!records || records.length === 0 || !this.templateRepository || typeof this.templateRepository.find !== 'function') {
+      return records;
+    }
+
+    const templateIds = Array.from(
+      new Set(
+        records
+          .map((r) => r?.template_id)
+          .filter((id): id is string => Boolean(id && id !== 'none' && id !== 'default' && id !== 'undefined' && id !== 'null')),
+      ),
+    );
+    const templateNames = Array.from(
+      new Set(
+        records
+          .filter((r) => !r?.template_id && r?.template_name)
+          .map((r) => r.template_name as string),
+      ),
+    );
+
+    if (templateIds.length === 0 && templateNames.length === 0) {
+      return records;
+    }
+
+    try {
+      const byId = new Map<string, boolean | null>();
+      const byName = new Map<string, boolean | null>();
+
+      if (templateIds.length > 0) {
+        const tplsById = await this.templateRepository.find({
+          where: { id: In(templateIds) },
+          select: ['id', 'show_standard_reference'],
+        });
+        for (const tpl of tplsById || []) {
+          byId.set(tpl.id, tpl.show_standard_reference ?? null);
+        }
+      }
+
+      if (templateNames.length > 0) {
+        const tplsByName = await this.templateRepository.find({
+          where: { name: In(templateNames) },
+          select: ['name', 'show_standard_reference'],
+        });
+        for (const tpl of tplsByName || []) {
+          byName.set(tpl.name, tpl.show_standard_reference ?? null);
+        }
+      }
+
+      for (const cal of records) {
+        if (!cal) continue;
+        if (cal.template_id && byId.has(cal.template_id)) {
+          (cal as any).template_show_standard_reference = byId.get(cal.template_id) ?? null;
+        } else if (cal.template_name && byName.has(cal.template_name)) {
+          (cal as any).template_show_standard_reference = byName.get(cal.template_name) ?? null;
+        } else {
+          (cal as any).template_show_standard_reference = null;
+        }
+      }
+    } catch {
+      // Non-fatal metadata enrichment
+    }
+
+    return records;
   }
 
   async enrichSignatures(calibration: Calibration): Promise<Calibration> {
@@ -1654,7 +1720,9 @@ export class CalibrationService implements OnModuleInit {
     if (!calibration) {
       throw new NotFoundException(`Calibration with ID ${id} not found`);
     }
-    return await this.enrichSignatures(calibration);
+    await this.enrichSignatures(calibration);
+    await this.attachTemplateDisplayFlags([calibration]);
+    return calibration;
   }
 
   async getLatestByInstrument(instrumentId: string): Promise<Calibration | null> {
@@ -1662,7 +1730,10 @@ export class CalibrationService implements OnModuleInit {
       where: { instrument_id: instrumentId },
       order: { created_at: 'DESC', calibration_date: 'DESC' },
     });
-    return cal ? await this.enrichSignatures(cal) : null;
+    if (!cal) return null;
+    await this.enrichSignatures(cal);
+    await this.attachTemplateDisplayFlags([cal]);
+    return cal;
   }
 
   async findByInstrument(instrumentId: string) {
@@ -1674,6 +1745,7 @@ export class CalibrationService implements OnModuleInit {
     for (const cal of cals) {
       await this.enrichSignatures(cal);
     }
+    await this.attachTemplateDisplayFlags(cals);
     return cals;
   }
 

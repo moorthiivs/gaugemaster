@@ -78,6 +78,9 @@ export class CalibrationTemplate {
   @Column({ type: 'text', nullable: true })
   standard_reference?: string;
 
+  @Column({ type: 'boolean', nullable: true, default: null })
+  show_standard_reference?: boolean | null;
+
   @Column({ nullable: true })
   procedure_reference?: string;
 

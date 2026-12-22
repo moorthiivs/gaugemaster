@@ -54,6 +54,8 @@ interface TrialRunModalProps {
   acceptanceCriteriaDate?: string;
   acceptanceCriteriaRev?: string;
   acceptanceCriteriaReference?: string;
+  standardReference?: string;
+  showStandardReferenceOverride?: boolean | null;
 }
 
 export function TrialRunModal({
@@ -80,6 +82,8 @@ export function TrialRunModal({
   acceptanceCriteriaDate,
   acceptanceCriteriaRev,
   acceptanceCriteriaReference,
+  standardReference,
+  showStandardReferenceOverride,
 }: TrialRunModalProps) {
   const [activeTab, setActiveTab] = useState<"test" | "certificate">("test");
   const [testBlocks, setTestBlocks] = useState<CanvasBlock[]>([]);
@@ -303,6 +307,8 @@ export function TrialRunModal({
     acceptance_criteria_date: acceptanceCriteriaDate || undefined,
     acceptance_criteria_rev: acceptanceCriteriaRev || undefined,
     acceptance_criteria_reference: acceptanceCriteriaReference || undefined,
+    standard_reference: standardReference || undefined,
+    template_show_standard_reference: showStandardReferenceOverride ?? null,
     reference_standard_name: "Length Master / Caliper Checker / Slip Gauge Set",
     reference_standard_id: "REF-STD-01",
     reference_standard_traceable_to: "NPL (National Physical Laboratory)",

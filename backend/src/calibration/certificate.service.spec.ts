@@ -24,6 +24,7 @@ describe('CertificateService & CalibrationController (Company Certificate Config
   let mockSettingsService: any;
   let mockCalibrationService: any;
   let mockReportTemplatesService: any;
+  let mockTemplateRepo: ReturnType<typeof createMockRepository>;
 
   const atIndiaCompanyConfig = {
     headerCompanyName: 'AT India',
@@ -45,6 +46,7 @@ describe('CertificateService & CalibrationController (Company Certificate Config
       findOne: jest.fn(),
       markCertificateGenerated: jest.fn().mockResolvedValue({}),
     };
+    mockTemplateRepo = createMockRepository();
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [CalibrationController],
@@ -54,7 +56,7 @@ describe('CertificateService & CalibrationController (Company Certificate Config
         { provide: SettingsService, useValue: mockSettingsService },
         { provide: ReportTemplatesService, useValue: mockReportTemplatesService },
         { provide: getRepositoryToken(User), useValue: createMockRepository() },
-        { provide: getRepositoryToken(CalibrationTemplate), useValue: createMockRepository() },
+        { provide: getRepositoryToken(CalibrationTemplate), useValue: mockTemplateRepo },
       ],
     })
       .overrideGuard(PermissionsGuard)
@@ -312,5 +314,117 @@ describe('CertificateService & CalibrationController (Company Certificate Config
     expect(docDefStr).toContain('Flatness of the anvils');
     expect(docDefStr).toContain('"PASS"');
     expect(docDefStr).not.toContain('"OK"');
+  });
+
+  describe('Standard Reference column visibility (Company default + Template override)', () => {
+    const baseCal: any = {
+      id: 'cal-std-ref-1',
+      certificate_number: 'CAL/CERT/2026/00367',
+      template_id: 'tpl-1',
+      companyId: 'comp-at-india',
+      calibration_date: new Date('2026-11-23'),
+      verdict: 'PASS',
+      approval_status: 'Approved',
+      standard_reference: 'Standard calibration per ISO/IEC 17025',
+      calibration_points: [
+        { point_number: 1, nominal: 25, ascending_reading: 25.001, error: 0.001, unit: 'mm', tolerance: 0.005, status: 'PASS' },
+      ],
+      instrument: {
+        name: 'Digital External Micrometer',
+        id_code: '45126833',
+        least_count: '0.001mm',
+        device_type: 'Instrument',
+        companyId: 'comp-at-india',
+      },
+    };
+
+    const extractProcedureTable = (content: any[]): any => {
+      return content.find(
+        (node) =>
+          node?.table?.body &&
+          Array.isArray(node.table.body[0]) &&
+          node.table.body[0].some((cell: any) => cell?.text === 'Procedure No, Name & Rev-Date'),
+      );
+    };
+
+    it('hides Standard Reference column by default (company flag unset/false, template null) and expands to 3 columns', async () => {
+      mockSettingsService.findOne.mockResolvedValue({
+        userId: 'admin-1',
+        companyId: 'comp-at-india',
+        certificateConfig: { ...atIndiaCompanyConfig },
+      });
+      mockTemplateRepo.findOne.mockResolvedValue({ id: 'tpl-1', show_standard_reference: null });
+      const createPdfSpy = jest.spyOn(PdfPrinter.prototype, 'createPdfKitDocument');
+
+      await service.generateCertificate(baseCal, 'admin-1', undefined, 'comp-at-india');
+
+      const docDef = createPdfSpy.mock.calls[0][0];
+      const procTable = extractProcedureTable(docDef.content as any[]);
+      expect(procTable).toBeDefined();
+      expect(procTable.table.widths).toHaveLength(3);
+      expect(procTable.table.body[0]).toHaveLength(3);
+      expect(procTable.table.body[1]).toHaveLength(3);
+      expect(procTable.table.body[2]).toHaveLength(3);
+      expect(procTable.table.body[2][0].colSpan).toBe(3);
+      expect(JSON.stringify(procTable)).not.toContain('Standard Reference');
+      expect(JSON.stringify(procTable)).not.toContain('ISO/IEC 17025');
+    });
+
+    it('shows Standard Reference column when company is OFF but template override is true (Always Show)', async () => {
+      mockSettingsService.findOne.mockResolvedValue({
+        userId: 'admin-1',
+        companyId: 'comp-at-india',
+        certificateConfig: { ...atIndiaCompanyConfig, showStandardReference: false },
+      });
+      mockTemplateRepo.findOne.mockResolvedValue({ id: 'tpl-1', show_standard_reference: true });
+      const createPdfSpy = jest.spyOn(PdfPrinter.prototype, 'createPdfKitDocument');
+
+      await service.generateCertificate(baseCal, 'admin-1', undefined, 'comp-at-india');
+
+      const docDef = createPdfSpy.mock.calls[0][0];
+      const procTable = extractProcedureTable(docDef.content as any[]);
+      expect(procTable.table.widths).toHaveLength(4);
+      expect(procTable.table.body[0]).toHaveLength(4);
+      expect(procTable.table.body[1]).toHaveLength(4);
+      expect(procTable.table.body[2]).toHaveLength(4);
+      expect(procTable.table.body[2][0].colSpan).toBe(4);
+      expect(JSON.stringify(procTable)).toContain('Standard Reference');
+      expect(JSON.stringify(procTable)).toContain('ISO/IEC 17025');
+    });
+
+    it('shows Standard Reference column when company is ON and template inherits (null)', async () => {
+      mockSettingsService.findOne.mockResolvedValue({
+        userId: 'admin-1',
+        companyId: 'comp-at-india',
+        certificateConfig: { ...atIndiaCompanyConfig, showStandardReference: true },
+      });
+      mockTemplateRepo.findOne.mockResolvedValue({ id: 'tpl-1', show_standard_reference: null });
+      const createPdfSpy = jest.spyOn(PdfPrinter.prototype, 'createPdfKitDocument');
+
+      await service.generateCertificate(baseCal, 'admin-1', undefined, 'comp-at-india');
+
+      const docDef = createPdfSpy.mock.calls[0][0];
+      const procTable = extractProcedureTable(docDef.content as any[]);
+      expect(procTable.table.body[0]).toHaveLength(4);
+      expect(JSON.stringify(procTable)).toContain('Standard Reference');
+    });
+
+    it('hides Standard Reference column when company is ON but template override is false (Always Hide)', async () => {
+      mockSettingsService.findOne.mockResolvedValue({
+        userId: 'admin-1',
+        companyId: 'comp-at-india',
+        certificateConfig: { ...atIndiaCompanyConfig, showStandardReference: true },
+      });
+      mockTemplateRepo.findOne.mockResolvedValue({ id: 'tpl-1', show_standard_reference: false });
+      const createPdfSpy = jest.spyOn(PdfPrinter.prototype, 'createPdfKitDocument');
+
+      await service.generateCertificate(baseCal, 'admin-1', undefined, 'comp-at-india');
+
+      const docDef = createPdfSpy.mock.calls[0][0];
+      const procTable = extractProcedureTable(docDef.content as any[]);
+      expect(procTable.table.body[0]).toHaveLength(3);
+      expect(procTable.table.body[2][0].colSpan).toBe(3);
+      expect(JSON.stringify(procTable)).not.toContain('Standard Reference');
+    });
   });
 });

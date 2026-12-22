@@ -277,6 +277,7 @@ export interface CalibrationTemplate {
   };
   remarks?: string;
   standard_reference?: string;
+  show_standard_reference?: boolean | null;
   procedure_reference?: string;
   procedure_no?: string;
   procedure_name?: string;
