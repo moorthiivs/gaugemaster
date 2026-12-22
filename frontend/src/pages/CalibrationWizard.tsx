@@ -33,6 +33,12 @@ import { formatNominalDisplay } from "@/components/calibration/CanvasTemplateEdi
 import { InstrumentTypeSelector } from "@/components/calibration/InstrumentTypeSelector";
 import { CalibrationDataGrid, CustomColumn } from "@/components/calibration/CalibrationDataGrid";
 import { CertificatePreview, CanvasBlocksRenderer } from "@/components/calibration/CertificatePreview";
+import {
+  fetchCertificateConfig,
+  getCachedCertificateConfig,
+  resolveShowStandardReference,
+  CertificateVisibilityConfig,
+} from "@/lib/certificateConfig";
 import { UlrGate } from "@/components/calibration/UlrGate";
 import { VerdictBadge } from "@/components/calibration/VerdictBadge";
 import { JudgementCellControl } from "@/components/calibration/JudgementCellControl";
@@ -582,7 +588,7 @@ export default function CalibrationWizard() {
   const [acceptanceCriteriaDate, setAcceptanceCriteriaDate] = useState("");
   const [acceptanceCriteriaRev, setAcceptanceCriteriaRev] = useState("");
   const [acceptanceCriteriaReference, setAcceptanceCriteriaReference] = useState("");
-  const [standardReference, setStandardReference] = useState("Standard calibration per ISO/IEC 17025");
+  const [standardReference, setStandardReference] = useState("");
   const [receiptCondition, setReceiptCondition] = useState<string>("NO DENT & DAMAGE (OK)");
   const [customReceiptCondition, setCustomReceiptCondition] = useState<string>("");
   const effectiveReceiptCondition = receiptCondition === "CUSTOM" ? customReceiptCondition.trim() : receiptCondition;
@@ -1580,6 +1586,36 @@ export default function CalibrationWizard() {
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>("");
   const [templateSearchQuery, setTemplateSearchQuery] = useState("");
   const [templatePopoverOpen, setTemplatePopoverOpen] = useState(false);
+  const [companyCertConfig, setCompanyCertConfig] = useState<CertificateVisibilityConfig | null>(() =>
+    getCachedCertificateConfig(user?.companyId),
+  );
+  const activeSelectedTemplate = useMemo(
+    () =>
+      selectedTemplateId && selectedTemplateId !== "none"
+        ? availableTemplates.find((t) => t.id === selectedTemplateId)
+        : undefined,
+    [availableTemplates, selectedTemplateId],
+  );
+  const templateShowStandardReference = activeSelectedTemplate?.show_standard_reference ?? null;
+  const effectiveShowStandardReference = resolveShowStandardReference(
+    templateShowStandardReference,
+    companyCertConfig,
+  );
+
+  useEffect(() => {
+    const cached = getCachedCertificateConfig(user?.companyId);
+    if (cached) setCompanyCertConfig(cached);
+    if (!user?.id) return;
+    let cancelled = false;
+    fetchCertificateConfig(user.id, user?.companyId)
+      .then((cfg) => {
+        if (!cancelled && cfg) setCompanyCertConfig(cfg);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id, user?.companyId]);
 
   const { canAccess } = usePermissions();
 
@@ -1971,7 +2007,6 @@ export default function CalibrationWizard() {
     if (cal.acceptance_criteria_rev) setAcceptanceCriteriaRev(cal.acceptance_criteria_rev);
     if (cal.acceptance_criteria_reference) setAcceptanceCriteriaReference(cal.acceptance_criteria_reference);
     if (cal.standard_reference) setStandardReference(cal.standard_reference);
-    else if (cal.remarks) setStandardReference(cal.remarks);
 
     // 4. Custom Formula & Rule Type
     if (cal.status_rule_type) setStatusRuleType(cal.status_rule_type as "default" | "custom_formula");
@@ -2134,7 +2169,7 @@ export default function CalibrationWizard() {
     }
 
     if (tpl.remarks) setRemarks(tpl.remarks);
-    if ((tpl as any).standard_reference || tpl.remarks) setStandardReference((tpl as any).standard_reference || tpl.remarks);
+    if ((tpl as any).standard_reference) setStandardReference((tpl as any).standard_reference);
 
     const loadedTplProcNo = (tpl as any).procedure_no || tpl.procedure_reference;
     if (loadedTplProcNo) {
@@ -2594,8 +2629,6 @@ export default function CalibrationWizard() {
         // 12. Standard Reference
         if ((cal as any).standard_reference) {
           setStandardReference((cal as any).standard_reference);
-        } else if (cal.remarks) {
-          setStandardReference(cal.remarks);
         }
 
         if (cal.calibration_points && cal.calibration_points.length > 0) {
@@ -3385,7 +3418,7 @@ export default function CalibrationWizard() {
         acceptance_criteria_date: acceptanceCriteriaDate || (selectedTemplateId && selectedTemplateId !== "none" ? availableTemplates.find(t => t.id === selectedTemplateId)?.acceptance_criteria_date : undefined) || undefined,
         acceptance_criteria_rev: acceptanceCriteriaRev || (selectedTemplateId && selectedTemplateId !== "none" ? availableTemplates.find(t => t.id === selectedTemplateId)?.acceptance_criteria_rev : undefined) || undefined,
         acceptance_criteria_reference: acceptanceCriteriaReference || (selectedTemplateId && selectedTemplateId !== "none" ? availableTemplates.find(t => t.id === selectedTemplateId)?.acceptance_criteria_reference : undefined) || undefined,
-        standard_reference: standardReference || remarks || undefined,
+        standard_reference: standardReference || undefined,
         is_canvas_template: wizardIsCanvas,
         layout_blocks: wizardIsCanvas ? wizardLayoutBlocks : undefined,
         calibration_points: pointsToSave,
@@ -6227,7 +6260,7 @@ export default function CalibrationWizard() {
               {(() => {
                 const metadataFields = [
                   { label: "Receipt Condition", value: receiptCondition === "CUSTOM" ? customReceiptCondition : receiptCondition, required: true },
-                  { label: "Standard Reference", value: standardReference },
+                  ...(effectiveShowStandardReference ? [{ label: "Standard Reference", value: standardReference }] : []),
                   { label: "Template Doc No", value: docNo },
                   { label: "Doc Date", value: docDate },
                   { label: "Doc Rev", value: docRev },
@@ -6325,10 +6358,12 @@ export default function CalibrationWizard() {
                     {!metadataCollapsed && (
                       <div className="p-3.5 border-t bg-card space-y-3 animate-in fade-in-50 duration-200">
                         <div className="flex flex-wrap items-end gap-3">
-                          <div className="space-y-1.5 flex-1 min-w-[220px]">
-                            <Label className="text-xs font-semibold">Standard Reference</Label>
-                            <Input value={standardReference} onChange={(e) => setStandardReference(e.target.value)} placeholder="Standard calibration per ISO/IEC 17025" className="text-xs font-medium" />
-                          </div>
+                          {effectiveShowStandardReference && (
+                            <div className="space-y-1.5 flex-1 min-w-[220px]">
+                              <Label className="text-xs font-semibold">Standard Reference</Label>
+                              <Input value={standardReference} onChange={(e) => setStandardReference(e.target.value)} placeholder="Standard calibration per ISO/IEC 17025" className="text-xs font-medium" />
+                            </div>
+                          )}
                           <div className="space-y-1.5 min-w-[210px]">
                             <Label className="text-xs font-semibold flex items-center gap-1">
                               Gauge Receipt Condition <span className="text-rose-500">*</span>
@@ -7528,7 +7563,8 @@ export default function CalibrationWizard() {
                       acceptance_criteria_date: acceptanceCriteriaDate || (selectedTemplateId && selectedTemplateId !== "none" ? availableTemplates.find(t => t.id === selectedTemplateId)?.acceptance_criteria_date : undefined) || undefined,
                       acceptance_criteria_rev: acceptanceCriteriaRev || (selectedTemplateId && selectedTemplateId !== "none" ? availableTemplates.find(t => t.id === selectedTemplateId)?.acceptance_criteria_rev : undefined) || undefined,
                       acceptance_criteria_reference: acceptanceCriteriaReference || (selectedTemplateId && selectedTemplateId !== "none" ? availableTemplates.find(t => t.id === selectedTemplateId)?.acceptance_criteria_reference : undefined) || undefined,
-                      standard_reference: standardReference || remarks,
+                      standard_reference: standardReference || undefined,
+                      template_show_standard_reference: templateShowStandardReference,
                       is_canvas_template: wizardIsCanvas,
                       layout_blocks: wizardIsCanvas ? wizardLayoutBlocks : undefined,
                       calibration_points: calPoints,
@@ -8017,7 +8053,8 @@ export default function CalibrationWizard() {
                 acceptance_criteria_date: acceptanceCriteriaDate || (selectedTemplateId && selectedTemplateId !== "none" ? availableTemplates.find(t => t.id === selectedTemplateId)?.acceptance_criteria_date : undefined) || undefined,
                 acceptance_criteria_rev: acceptanceCriteriaRev || (selectedTemplateId && selectedTemplateId !== "none" ? availableTemplates.find(t => t.id === selectedTemplateId)?.acceptance_criteria_rev : undefined) || undefined,
                 acceptance_criteria_reference: acceptanceCriteriaReference || (selectedTemplateId && selectedTemplateId !== "none" ? availableTemplates.find(t => t.id === selectedTemplateId)?.acceptance_criteria_reference : undefined) || undefined,
-                standard_reference: standardReference || remarks,
+                standard_reference: standardReference || undefined,
+                template_show_standard_reference: templateShowStandardReference,
                 is_canvas_template: wizardIsCanvas,
                 layout_blocks: wizardIsCanvas ? wizardLayoutBlocks : undefined,
                 calibration_points: calPoints,

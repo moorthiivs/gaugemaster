@@ -14,6 +14,12 @@ import { computeHeaderGroups, computeMatrix2DGrid, normalizeMatrixCell, getMatri
 import { resolveCertificateCellValue } from "@/lib/cellValueResolver";
 import { evaluateFormulaExpression, buildRowContext } from "@/lib/formulaEngine";
 import {
+  fetchCertificateConfig,
+  getCachedCertificateConfig,
+  invalidateCertificateConfigCache,
+  resolveShowStandardReference,
+} from "@/lib/certificateConfig";
+import {
   CertificatePageSlice,
   calculatePageSlices,
   getBlocksForPage,
@@ -996,16 +1002,11 @@ interface CertificatePreviewProps {
   isTemplatePreview?: boolean;
 }
 
-// Module-level in-memory cache to prevent re-fetching and flashing across modal opens
-let memoryCertConfigCache: any = null;
-let memoryCertConfigCacheCompanyId: string | null = null;
+export { invalidateCertificateConfigCache };
+
+// Module-level in-memory cache for signatories to avoid re-fetching across modal opens
 let memorySignatoriesCache: any[] | null = null;
 let isFetchingSignatories = false;
-
-export function invalidateCertificateConfigCache() {
-  memoryCertConfigCache = null;
-  memoryCertConfigCacheCompanyId = null;
-}
 
 /**
  * Live HTML preview matching standard NABL calibration certificate layout.
@@ -1019,9 +1020,7 @@ export function CertificatePreview({
 }: CertificatePreviewProps) {
   const { user } = useAuth();
   const [certConfig, setCertConfig] = useState<any>(() =>
-    memoryCertConfigCache && memoryCertConfigCacheCompanyId === (user?.companyId || null)
-      ? memoryCertConfigCache
-      : null,
+    getCachedCertificateConfig(user?.companyId),
   );
   const [usersList, setUsersList] = useState<any[]>(() => memorySignatoriesCache || []);
   const [downloadingPng, setDownloadingPng] = useState(false);
@@ -1078,21 +1077,16 @@ export function CertificatePreview({
 
   useEffect(() => {
     const companyId = user?.companyId || "";
-    if (memoryCertConfigCache && memoryCertConfigCacheCompanyId === (companyId || null)) {
-      setCertConfig(memoryCertConfigCache);
+    const cached = getCachedCertificateConfig(companyId);
+    if (cached) {
+      setCertConfig(cached);
     }
     if (!user?.id) return;
     let cancelled = false;
-    httpClient
-      .get("/settings/fetchmailconfig", {
-        params: { userId: user.id, companyId },
-      })
-      .then((res) => {
-        if (cancelled) return;
-        if (res.data?.certificateConfig) {
-          memoryCertConfigCache = res.data.certificateConfig;
-          memoryCertConfigCacheCompanyId = companyId || null;
-          setCertConfig(res.data.certificateConfig);
+    fetchCertificateConfig(user.id, companyId)
+      .then((cfg) => {
+        if (!cancelled && cfg) {
+          setCertConfig(cfg);
         }
       })
       .catch(() => {});
@@ -1197,6 +1191,12 @@ export function CertificatePreview({
 
   const headerRightBoxText1 = docNo ? "Doc. No." : (certConfig?.headerRightBoxText1 || "NABL / LAB");
   const headerRightBoxText2 = docNo || certConfig?.headerRightBoxText2 || "CC - 2632";
+  const showStandardReference = resolveShowStandardReference(
+    (calibration as any).template_show_standard_reference ??
+      ((calibration as any).template as any)?.show_standard_reference ??
+      (calibration as any).show_standard_reference,
+    certConfig,
+  );
   const isGauge =
     (inst?.device_type || "").toLowerCase().includes("gauge") ||
     ((inst as any)?.item_type || "").toLowerCase().includes("gauge") ||
@@ -1907,10 +1907,12 @@ export function CertificatePreview({
     <table className={`w-full border-collapse border border-black ${isCompact ? "text-[7.5px]" : "text-[8.5px]"}`} style={{ tableLayout: "fixed" }}>
       <thead>
         <tr className="bg-slate-100 border-b border-black font-bold text-left">
-          <th className={`w-[26%] border-r border-black whitespace-nowrap overflow-hidden ${isCompact ? "p-0.5 px-1.5" : "p-1 px-1.5"}`}>Procedure No, Name &amp; Rev/Date</th>
-          <th className={`w-[30%] border-r border-black whitespace-nowrap overflow-hidden ${isCompact ? "p-0.5 px-1.5" : "p-1 px-1.5"}`}>Acceptance Criteria Doc.No &amp; Rev-Date</th>
-          <th className={`w-[23%] border-r border-black ${isCompact ? "p-0.5 px-1.5" : "p-1 px-1.5"}`}>Standard Reference</th>
-          <th className={`w-[21%] ${isCompact ? "p-0.5 px-1.5" : "p-1 px-1.5"}`}>Discipline</th>
+          <th className={`${showStandardReference ? "w-[26%]" : "w-[35%]"} border-r border-black whitespace-nowrap overflow-hidden ${isCompact ? "p-0.5 px-1.5" : "p-1 px-1.5"}`}>Procedure No, Name &amp; Rev/Date</th>
+          <th className={`${showStandardReference ? "w-[30%]" : "w-[39%]"} border-r border-black whitespace-nowrap overflow-hidden ${isCompact ? "p-0.5 px-1.5" : "p-1 px-1.5"}`}>Acceptance Criteria Doc.No &amp; Rev-Date</th>
+          {showStandardReference && (
+            <th className={`w-[23%] border-r border-black ${isCompact ? "p-0.5 px-1.5" : "p-1 px-1.5"}`}>Standard Reference</th>
+          )}
+          <th className={`${showStandardReference ? "w-[21%]" : "w-[26%]"} ${isCompact ? "p-0.5 px-1.5" : "p-1 px-1.5"}`}>Discipline</th>
         </tr>
       </thead>
       <tbody>
@@ -1948,15 +1950,17 @@ export function CertificatePreview({
               </div>
             )}
           </td>
-          <td className={`border-r border-black ${isCompact ? "p-0.5 px-1.5" : "p-1 px-1.5"}`}>
-            {(calibration as any).standard_reference || calibration.remarks || "Standard calibration per ISO/IEC 17025"}
-          </td>
+          {showStandardReference && (
+            <td className={`border-r border-black ${isCompact ? "p-0.5 px-1.5" : "p-1 px-1.5"}`}>
+              {(calibration as any).standard_reference || calibration.remarks || "Standard calibration per ISO/IEC 17025"}
+            </td>
+          )}
           <td className={`${isCompact ? "p-0.5 px-1.5" : "p-1 px-1.5"}`}>
             {(calibration as any).discipline || "DIMENSION (Basic Measuring Instrument, Gauge etc)"}
           </td>
         </tr>
         <tr>
-          <td colSpan={4} className={`${isCompact ? "p-0.5 px-1.5" : "p-1 px-1.5"} font-medium`}>
+          <td colSpan={showStandardReference ? 4 : 3} className={`${isCompact ? "p-0.5 px-1.5" : "p-1 px-1.5"} font-medium`}>
             <span className="font-bold">Environmental Conditions</span> : Temperature at {env.temperature || "-"}° C RH {env.humidity || "-"} %
             {Boolean(env.soaking_time || env.soaking_start_time || env.soaking_end_time) && (
               <span className="ml-3">

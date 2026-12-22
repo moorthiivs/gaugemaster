@@ -6,9 +6,10 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { Save, FileText, ShieldCheck, Loader2, Palette, Upload, Image as ImageIcon, X, Type, RotateCcw } from "lucide-react";
 import httpClient, { API_URL } from "@/lib/httpClient";
-import { invalidateCertificateConfigCache } from "@/components/calibration/CertificatePreview";
+import { invalidateCertificateConfigCache } from "@/lib/certificateConfig";
 
 interface CertConfig {
   certPrefix: string;
@@ -52,6 +53,8 @@ interface CertConfig {
   signatureImageWidth?: number;
   signatureImageHeight?: number;
   tableGap?: number;
+  // Section Visibility
+  showStandardReference?: boolean;
 }
 
 const DEFAULTS: CertConfig = {
@@ -95,6 +98,7 @@ const DEFAULTS: CertConfig = {
   signatureImageWidth: 75,
   signatureImageHeight: 28,
   tableGap: 2.5,
+  showStandardReference: false,
 };
 
 export default function CertificateConfig() {
@@ -751,6 +755,39 @@ export default function CertificateConfig() {
                 placeholder="Website: www.gaugemaster.com | Email: info@gaugemaster.com | Phone: +91 98222 23948"
               />
             </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Certificate Section Visibility */}
+      <Card>
+        <CardHeader>
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-5 h-5 text-emerald-600" />
+            <div>
+              <CardTitle className="text-base">Certificate Section Visibility</CardTitle>
+              <CardDescription className="text-xs">
+                Control optional ISO/NABL fields across all certificate previews, downloaded PDFs, templates, and calibration workflows
+              </CardDescription>
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <div className="flex items-center justify-between gap-4 rounded-lg border p-4 bg-muted/20">
+            <div className="space-y-1">
+              <Label htmlFor="show-standard-reference" className="text-sm font-semibold cursor-pointer">
+                Show Standard Reference Column (ISO/IEC 17025)
+              </Label>
+              <p className="text-xs text-muted-foreground">
+                Disabled by default for Non-NABL certificates. When enabled, displays the{" "}
+                <span className="font-medium text-foreground">Standard Reference</span> column on certificates and its input field in Template Builder and Calibration execution. Individual templates can also override this setting.
+              </p>
+            </div>
+            <Switch
+              id="show-standard-reference"
+              checked={config.showStandardReference === true}
+              onCheckedChange={(checked) => update("showStandardReference", checked)}
+            />
           </div>
         </CardContent>
       </Card>

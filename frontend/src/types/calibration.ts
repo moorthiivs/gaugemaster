@@ -86,6 +86,7 @@ export interface CalibrationRecord {
   verdict: "PASS" | "FAIL" | "CONDITIONAL";
   remarks?: string;
   standard_reference?: string;
+  template_show_standard_reference?: boolean | null;
   status_rule_type?: string;
   status_formula?: string;
 

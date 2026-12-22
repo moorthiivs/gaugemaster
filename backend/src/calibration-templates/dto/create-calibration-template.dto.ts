@@ -83,6 +83,11 @@ export class CreateCalibrationTemplateDto {
   standard_reference?: string;
 
   @IsOptional()
+  @ValidateIf((_, v) => v !== null && v !== undefined)
+  @IsBoolean()
+  show_standard_reference?: boolean | null;
+
+  @IsOptional()
   @IsString()
   procedure_reference?: string;
 
