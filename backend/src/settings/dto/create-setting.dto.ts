@@ -160,6 +160,7 @@ export class CreateSettingDto {
         signatureImageWidth?: number;
         signatureImageHeight?: number;
         tableGap?: number;
+        showStandardReference?: boolean;
     };
 
     @ApiProperty({ description: 'Dashboard & warning display configuration', required: false })

@@ -21,6 +21,7 @@ import {
   walkAndAlignPdfTables,
 } from './utils/pdf-table-align.util';
 import { evaluateRowMetrology } from './utils/formula-engine.util';
+import { resolveShowStandardReference } from './utils/certificate-visibility.util';
 
 const fonts = getPdfFonts();
 
@@ -319,6 +320,12 @@ export class CertificateService {
 
     const standardReference =
       (calibration as any).standard_reference || calibration.remarks || 'Standard calibration per ISO/IEC 17025';
+    const showStandardReference = resolveShowStandardReference(
+      latestTemplate?.show_standard_reference ??
+        (calibration as any)?.template_show_standard_reference ??
+        (calibration as any)?.template?.show_standard_reference,
+      certConfig,
+    );
 
     const resolveImagePath = (src: string) => {
       if (!src) return src;
@@ -2926,7 +2933,9 @@ export class CertificateService {
         // Procedure & Environmental Conditions Table (3-row table: Header Row, Data Row, Environmental Conditions Row)
         {
           table: {
-            widths: ['26%', '28%', '24%', '22%'],
+            widths: showStandardReference
+              ? ['26%', '28%', '24%', '22%']
+              : ['35%', '33%', '32%'],
             body: [
               // Row 1: Header Row
               [
@@ -2948,14 +2957,18 @@ export class CertificateService {
                   margin: [1, 0.5, 1, 0.5],
                   noWrap: true,
                 },
-                {
-                  text: 'Standard Reference',
-                  style: 'gridTh',
-                  fontSize: tableHeaderFontSize,
-                  alignment: 'left',
-                  fillColor: '#f1f5f9',
-                  margin: [1, 0.5, 1, 0.5],
-                },
+                ...(showStandardReference
+                  ? [
+                      {
+                        text: 'Standard Reference',
+                        style: 'gridTh',
+                        fontSize: tableHeaderFontSize,
+                        alignment: 'left',
+                        fillColor: '#f1f5f9',
+                        margin: [1, 0.5, 1, 0.5],
+                      },
+                    ]
+                  : []),
                 {
                   text: 'Discipline',
                   style: 'gridTh',
@@ -3046,13 +3059,17 @@ export class CertificateService {
                   ],
                   margin: [1, 0.5, 1, 0.5],
                 },
-                {
-                  text:
-                    standardReference ||
-                    'Standard calibration per ISO/IEC 17025',
-                  fontSize: contentFontSize,
-                  margin: [1, 0.5, 1, 0.5],
-                },
+                ...(showStandardReference
+                  ? [
+                      {
+                        text:
+                          standardReference ||
+                          'Standard calibration per ISO/IEC 17025',
+                        fontSize: contentFontSize,
+                        margin: [1, 0.5, 1, 0.5],
+                      },
+                    ]
+                  : []),
                 {
                   text:
                     (calibration as any).discipline ||
@@ -3064,7 +3081,7 @@ export class CertificateService {
               // Row 3: Environmental Conditions (Full Colspan)
               [
                 {
-                  colSpan: 4,
+                  colSpan: showStandardReference ? 4 : 3,
                   text: [
                     { text: 'Environmental Conditions : ', bold: true },
                     {
@@ -3106,7 +3123,7 @@ export class CertificateService {
                 },
                 {},
                 {},
-                {},
+                ...(showStandardReference ? [{}] : []),
               ],
             ],
           },
