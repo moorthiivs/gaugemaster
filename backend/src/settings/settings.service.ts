@@ -1,4 +1,4 @@
-import { Injectable, BadRequestException, NotFoundException, ForbiddenException } from '@nestjs/common';
+import { Injectable, BadRequestException, NotFoundException, ForbiddenException, InternalServerErrorException, HttpException } from '@nestjs/common';
 
 export const CANONICAL_INSTRUMENT_STATUSES = [
   'OK',
@@ -22,12 +22,40 @@ export class SettingsService {
     @InjectRepository(LocationEmail)
     private readonly locationEmailRepository: Repository<LocationEmail>,
   ) { }
+  private normalizeRecipientsPayload(recipients?: any[]) {
+    if (!Array.isArray(recipients)) return recipients;
+    return recipients
+      .map((item) => {
+        if (typeof item === 'string') {
+          const email = item.trim();
+          return email ? { email, location: '' } : null;
+        }
+        if (item && typeof item === 'object' && item.email) {
+          const email = String(item.email).trim();
+          const location = typeof item.location === 'string' ? item.location.trim() : '';
+          return email ? { email, location } : null;
+        }
+        return null;
+      })
+      .filter(Boolean);
+  }
+
   async create(createSettingDto: CreateSettingDto) {
     try {
       try {
         await this.settingsRepository.query(`ALTER TABLE settings ADD COLUMN "reportConfig" jsonb`);
       } catch (e) {
         // Column likely already exists, ignore
+      }
+
+      if (createSettingDto.juniorRecipients !== undefined) {
+        createSettingDto.juniorRecipients = this.normalizeRecipientsPayload(createSettingDto.juniorRecipients) as any;
+      }
+      if (createSettingDto.seniorRecipients !== undefined) {
+        createSettingDto.seniorRecipients = this.normalizeRecipientsPayload(createSettingDto.seniorRecipients) as any;
+      }
+      if (createSettingDto.supervisorRecipients !== undefined) {
+        createSettingDto.supervisorRecipients = this.normalizeRecipientsPayload(createSettingDto.supervisorRecipients) as any;
       }
 
       const { userId, companyId } = createSettingDto;
@@ -112,8 +140,9 @@ export class SettingsService {
       const saved = await this.settingsRepository.save(newSetting as any);
       return this.sanitizeSetting(saved as Setting);
 
-    } catch (error) {
-      console.log(error);
+    } catch (error: any) {
+      if (error instanceof HttpException) throw error;
+      throw new InternalServerErrorException(error?.message || 'Failed to save settings');
     }
   }
 

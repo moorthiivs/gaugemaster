@@ -305,6 +305,17 @@ export default function FrequencyDialog({
 
     // ---------- submit new templates ----------
     const onSubmitAll = async () => {
+        if (forms.length === 0) {
+            toast.error("Please add at least one frequency template");
+            return;
+        }
+        const hasMissingTime = forms.some(
+            (f) => !Array.isArray(f.mail_times) || f.mail_times.length === 0 || f.mail_times.some((mt) => !mt?.time?.trim()),
+        );
+        if (hasMissingTime) {
+            toast.error("Please select a valid time for all Mail Time slots");
+            return;
+        }
         try {
             setIsSaving(true);
             const newItems = forms.map((f) => ({
@@ -317,9 +328,10 @@ export default function FrequencyDialog({
             await httpClient.post("reminder/saveReminder", { items: newItems });
             toast.success("Frequency created successfully!");
             onClose();
-        } catch (error) {
+        } catch (error: any) {
             console.log(error);
-            toast.error("Failed to create frequencies");
+            const msg = error?.response?.data?.message || "Failed to create frequencies";
+            toast.error(Array.isArray(msg) ? msg.join(", ") : msg);
         } finally {
             setIsSaving(false);
         }
@@ -327,6 +339,11 @@ export default function FrequencyDialog({
 
     // ---------- update existing freq ----------
     const updateFrequency = async (item: any) => {
+        const times = ensureMailTimes(item);
+        if (times.length === 0 || times.some((mt: any) => !mt?.time?.trim())) {
+            toast.error("Please select a valid time for all Mail Time slots");
+            return;
+        }
         try {
             setisUpdateing(true);
             const payload = {
@@ -338,9 +355,10 @@ export default function FrequencyDialog({
             await httpClient.put("reminder/updateReminder", payload);
             await fetchfrequecny();
             toast.success("Frequency updated successfully!");
-        } catch (error) {
+        } catch (error: any) {
             console.error(error);
-            toast.error("Failed to update frequency");
+            const msg = error?.response?.data?.message || "Failed to update frequency";
+            toast.error(Array.isArray(msg) ? msg.join(", ") : msg);
         } finally {
             setisUpdateing(false);
         }

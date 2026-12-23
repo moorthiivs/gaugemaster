@@ -162,118 +162,166 @@ export default function ReminderConfig() {
     }
   };
 
-  const addEmail = (role: ReminderRole) => {
-    const email = emailInputs[role].trim();
-    const location = locationInputs[role] === "ALL" ? "" : locationInputs[role].trim();
+    const persistSettings = async (
+      nextConfig: ReminderConfig,
+      nextDashboardConfig = dashboardConfig,
+    ) => {
+      if (!user?.id) {
+        throw new Error("User session not ready");
+      }
+      const payload = {
+        juniorRecipients: nextConfig.recipients.junior,
+        seniorRecipients: nextConfig.recipients.senior,
+        supervisorRecipients: nextConfig.recipients.supervisor,
+        reminderFrequency: nextConfig.frequency,
+        dashboardConfig: nextDashboardConfig,
+        userId: user.id,
+        companyId: user.companyId,
+      };
+      const response = await httpClient.post('/settings/mailconfig', payload);
+      if (response.status === 201 || response.status === 200) {
+        const { id } = response.data || {};
+        if (id && user.settingsid !== id) {
+          setUser({ ...user, settingsid: id });
+        }
+      }
+      return response.data;
+    };
 
-    if (!email) {
-      toast({
-        title: "Email required",
-        description: "Please enter an email address",
-        variant: "destructive",
+    const addEmail = async (role: ReminderRole) => {
+      if (isSaving) return;
+      const email = emailInputs[role].trim();
+      const location = locationInputs[role] === "ALL" ? "" : locationInputs[role].trim();
+
+      if (!email) {
+        toast({
+          title: "Email required",
+          description: "Please enter an email address",
+          variant: "destructive",
+        });
+        return;
+      }
+
+      if (!validateEmail(email)) {
+        toast({
+          title: "Invalid email",
+          description: "Please enter a valid email address",
+          variant: "destructive",
+        });
+        return;
+      }
+
+      const isDuplicate = config.recipients[role].some((r) => {
+        const norm = normalizeRecipient(r);
+        return (
+          norm.email.toLowerCase() === email.toLowerCase() &&
+          norm.location.toLowerCase() === location.toLowerCase()
+        );
       });
-      return;
-    }
 
-    if (!validateEmail(email)) {
-      toast({
-        title: "Invalid email",
-        description: "Please enter a valid email address",
-        variant: "destructive",
-      });
-      return;
-    }
+      if (isDuplicate) {
+        toast({
+          title: "Duplicate recipient",
+          description: location
+            ? `${email} is already added for location "${location}"`
+            : `${email} is already added as Global recipient`,
+          variant: "destructive",
+        });
+        return;
+      }
 
-    const isDuplicate = config.recipients[role].some((r) => {
-      const norm = normalizeRecipient(r);
-      return (
-        norm.email.toLowerCase() === email.toLowerCase() &&
-        norm.location.toLowerCase() === location.toLowerCase()
-      );
-    });
+      const prevConfig = config;
+      const newRecipient: ReminderRecipientItem = { email, location };
+      const nextConfig: ReminderConfig = {
+        ...prevConfig,
+        recipients: {
+          ...prevConfig.recipients,
+          [role]: [...prevConfig.recipients[role], newRecipient],
+        },
+      };
 
-    if (isDuplicate) {
-      toast({
-        title: "Duplicate recipient",
-        description: location
-          ? `${email} is already added for location "${location}"`
-          : `${email} is already added as Global recipient`,
-        variant: "destructive",
-      });
-      return;
-    }
+      setConfig(nextConfig);
+      try {
+        setIsSaving(true);
+        await persistSettings(nextConfig);
+        setEmailInputs((prev) => ({ ...prev, [role]: "" }));
+        setLocationInputs((prev) => ({ ...prev, [role]: "ALL" }));
+        toast({
+          title: "Recipient saved",
+          description: location
+            ? `${email} saved for ${roleInfo[role].title} (${location})`
+            : `${email} saved for ${roleInfo[role].title} (Global / All Locations)`,
+        });
+      } catch (error: any) {
+        setConfig(prevConfig);
+        const rawMsg = error?.response?.data?.message;
+        const errMsg = Array.isArray(rawMsg) ? rawMsg.join(", ") : rawMsg || error?.message || "Failed to save recipient";
+        toast({
+          title: "Failed to save recipient",
+          description: errMsg,
+          variant: "destructive",
+        });
+      } finally {
+        setIsSaving(false);
+      }
+    };
 
-    const newRecipient: ReminderRecipientItem = { email, location };
-
-    setConfig((prev) => ({
-      ...prev,
+  const removeEmail = async (role: ReminderRole, indexToRemove: number) => {
+    if (isSaving) return;
+    const prevConfig = config;
+    const nextConfig: ReminderConfig = {
+      ...prevConfig,
       recipients: {
-        ...prev.recipients,
-        [role]: [...prev.recipients[role], newRecipient],
+        ...prevConfig.recipients,
+        [role]: prevConfig.recipients[role].filter((_, idx) => idx !== indexToRemove),
       },
-    }));
+    };
 
-    setEmailInputs((prev) => ({ ...prev, [role]: "" }));
-    setLocationInputs((prev) => ({ ...prev, [role]: "ALL" }));
-
-    toast({
-      title: "Recipient added",
-      description: location
-        ? `${email} added for ${roleInfo[role].title} (${location})`
-        : `${email} added for ${roleInfo[role].title} (Global / All Locations)`,
-    });
-  };
-
-  const removeEmail = (role: ReminderRole, indexToRemove: number) => {
-    setConfig((prev) => ({
-      ...prev,
-      recipients: {
-        ...prev.recipients,
-        [role]: prev.recipients[role].filter((_, idx) => idx !== indexToRemove),
-      },
-    }));
-
-    toast({
-      title: "Recipient removed",
-      description: `Recipient has been removed from ${roleInfo[role].title}`,
-    });
+    setConfig(nextConfig);
+    try {
+      setIsSaving(true);
+      await persistSettings(nextConfig);
+      toast({
+        title: "Recipient removed",
+        description: `Recipient has been removed from ${roleInfo[role].title}`,
+      });
+    } catch (error: any) {
+      setConfig(prevConfig);
+      const rawMsg = error?.response?.data?.message;
+      const errMsg = Array.isArray(rawMsg) ? rawMsg.join(", ") : rawMsg || error?.message || "Failed to remove recipient";
+      toast({
+        title: "Failed to remove recipient",
+        description: errMsg,
+        variant: "destructive",
+      });
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleSave = async () => {
     try {
-      setIsSaving(true); // 👈 Start loading
-      const allData = {
-        juniorRecipients: config.recipients.junior,
-        seniorRecipients: config.recipients.senior,
-        supervisorRecipients: config.recipients.supervisor,
-        reminderFrequency: config.frequency,
-        dashboardConfig: dashboardConfig,
-        userId: user.id,
-        companyId: user.companyId
-      }
-      const response = await httpClient.post('/settings/mailconfig', allData)
-
-      if (response.status === 201 || response.status === 200) {
-        const { id } = response.data
-        const updatedUser = {
-          ...user,
-          settingsid: id
-        };
-        setUser(updatedUser)
-        toast({
-          title: "Configuration saved",
-          description: "System & dashboard display settings saved successfully.",
-        });
-      }
-
-    } catch (error) {
-      console.log(error);
+      setIsSaving(true);
+      await persistSettings(config, dashboardConfig);
+      toast({
+        title: "Configuration saved",
+        description: "System & dashboard display settings saved successfully.",
+      });
+    } catch (error: any) {
+      const rawMsg = error?.response?.data?.message;
+      const errMsg = Array.isArray(rawMsg) ? rawMsg.join(", ") : rawMsg || error?.message || "Failed to save configuration";
+      toast({
+        title: "Save failed",
+        description: errMsg,
+        variant: "destructive",
+      });
     } finally {
-      setIsSaving(false); // 👈 Stop loading
+      setIsSaving(false);
     }
   };
 
   const fetchemailConfig = async () => {
+    if (!user?.id) return;
     try {
       setLoading(true);
       const params = { userId: user.id, companyId: user.companyId };
@@ -315,9 +363,10 @@ export default function ReminderConfig() {
 
 
   useEffect(() => {
+    if (!user?.id) return;
     fetchemailConfig();
     fetchAvailableLocations();
-  }, [user])
+  }, [user?.id, user?.companyId])
 
 
   console.log(frequencyData, "frequencyData");
@@ -485,7 +534,7 @@ export default function ReminderConfig() {
                 </Select>
               </div>
 
-              <Button onClick={() => addEmail(role)} size="default" className="h-10 shrink-0">
+              <Button onClick={() => addEmail(role)} size="default" className="h-10 shrink-0" disabled={isSaving}>
                 <Plus className="w-4 h-4 mr-1.5" />
                 Add Recipient
               </Button>
