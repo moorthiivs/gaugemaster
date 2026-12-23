@@ -62,8 +62,6 @@ export class MailerService {
 
             const smtp = smtpSetting.smtpConfig;
 
-            console.log(smtp, "smtp");
-
             const isSecure = Number(smtp.smtpPort) === 465 || smtp.encryption === 'ssl';
             
             const transporter = nodemailer.createTransport({
@@ -104,8 +102,8 @@ export class MailerService {
             }
             this.logger.error(`❌ Error sending email: ${errorMessage}`);
             
-            // Try to get companyId if available
-            const smtpSetting = await this.mailConfigRepository.findOne({ where: { userId } });
+            // Try to resolve companyId from setting if missing
+            const smtpSetting = await this.getMailConfig(userId, companyId).catch(() => null);
             if (smtpSetting) {
                 await this.notificationsService.createNotification({
                     companyId: smtpSetting.companyId,
@@ -115,6 +113,7 @@ export class MailerService {
                     message: `Failed to send mail: ${errorMessage}`
                 });
             }
+            throw err instanceof BadRequestException ? err : new BadRequestException(errorMessage);
         }
     }
 

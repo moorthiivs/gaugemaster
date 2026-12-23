@@ -1,6 +1,57 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsString, IsOptional, IsEmail, IsUUID, IsArray, ValidateNested, IsBoolean, IsNumber } from 'class-validator';
+import {
+    IsString,
+    IsOptional,
+    IsEmail,
+    IsUUID,
+    IsArray,
+    ValidateNested,
+    IsBoolean,
+    IsNumber,
+    registerDecorator,
+    ValidationOptions,
+    isEmail,
+} from 'class-validator';
 import { Type } from 'class-transformer';
+
+function IsRecipientList(validationOptions?: ValidationOptions) {
+    return function (object: object, propertyName: string) {
+        registerDecorator({
+            name: 'isRecipientList',
+            target: object.constructor,
+            propertyName,
+            options: validationOptions,
+            validator: {
+                validate(value: unknown) {
+                    if (!Array.isArray(value)) return false;
+                    return value.every((item) => {
+                        if (typeof item === 'string') {
+                            return isEmail(item.trim());
+                        }
+                        if (item && typeof item === 'object' && !Array.isArray(item)) {
+                            const rec = item as { email?: unknown; location?: unknown };
+                            if (typeof rec.email !== 'string' || !isEmail(rec.email.trim())) {
+                                return false;
+                            }
+                            if (
+                                rec.location !== undefined &&
+                                rec.location !== null &&
+                                typeof rec.location !== 'string'
+                            ) {
+                                return false;
+                            }
+                            return true;
+                        }
+                        return false;
+                    });
+                },
+                defaultMessage() {
+                    return 'Each recipient must be a valid email address or an object with a valid email and optional location';
+                },
+            },
+        });
+    };
+}
 
 class SmtpConfigDto {
     // Primary properties used by frontend MailConfig, Setting entity, and mailer.service.ts
@@ -89,23 +140,23 @@ export class CreateSettingDto {
     @IsString()
     reminderFrequency?: string;
 
-    @ApiProperty({ description: 'Calibration Junior/Engineer recipients', example: ['junior1@example.com'], required: false })
+    @ApiProperty({ description: 'Calibration Junior/Engineer recipients', example: [{ email: 'junior1@example.com', location: '' }], required: false })
     @IsOptional()
     @IsArray()
-    @IsEmail({}, { each: true })
-    juniorRecipients?: string[];
+    @IsRecipientList()
+    juniorRecipients?: (string | { email: string; location?: string })[];
 
-    @ApiProperty({ description: 'Calibration Senior recipients', example: ['senior@example.com'], required: false })
+    @ApiProperty({ description: 'Calibration Senior recipients', example: [{ email: 'senior@example.com', location: '' }], required: false })
     @IsOptional()
     @IsArray()
-    @IsEmail({}, { each: true })
-    seniorRecipients?: string[];
+    @IsRecipientList()
+    seniorRecipients?: (string | { email: string; location?: string })[];
 
-    @ApiProperty({ description: 'Supervisor recipients', example: ['supervisor@example.com'], required: false })
+    @ApiProperty({ description: 'Supervisor recipients', example: [{ email: 'supervisor@example.com', location: '' }], required: false })
     @IsOptional()
     @IsArray()
-    @IsEmail({}, { each: true })
-    supervisorRecipients?: string[];
+    @IsRecipientList()
+    supervisorRecipients?: (string | { email: string; location?: string })[];
 
     @ApiProperty({ description: 'Theme settings', required: false })
     @IsOptional()

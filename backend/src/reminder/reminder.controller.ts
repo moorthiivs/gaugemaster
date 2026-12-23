@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Post, Put, Query, Req, UseGuards, ForbiddenException } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Put, Query, Req, UseGuards, ForbiddenException } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { RequirePermission } from '../auth/require-permission.decorator';
@@ -60,5 +60,21 @@ export class ReminderController {
             throw new ForbiddenException('Company ID is required to trigger reminders');
         }
         return this.statusNotificationService.triggerManualReminders(user.companyId);
+    }
+
+    @Post('test-dispatch/:id')
+    @RequirePermission('settings', 'edit')
+    async testDispatchReminder(
+        @Param('id') id: string,
+        @Body('instrumentId') instrumentId: string | undefined,
+        @Req() req: any,
+    ) {
+        const user = req.user || {};
+        return this.reminderService.triggerReminderTest(
+            id,
+            user.companyId,
+            !!user.isSuperAdmin,
+            instrumentId,
+        );
     }
 }

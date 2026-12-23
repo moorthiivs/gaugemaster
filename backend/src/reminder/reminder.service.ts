@@ -1,4 +1,4 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, ForbiddenException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Instrument } from 'src/instruments/instrument.entity';
@@ -61,151 +61,159 @@ export class ReminderService {
         return false;
     }
 
-    // Core scheduling helper - MODIFIED FOR DAILY RECURRENCE
-    // --------------------------------------------------------
-    // src/reminder/reminder.service.ts
+    private static readonly SKIPPED_STATUSES = new Set([
+        'sent for calibration',
+        'inactive',
+        'scrapped',
+        'rejected',
+        'not in use',
+        'spare',
+        'not working',
+    ]);
 
-    // Core scheduling helper - MODIFIED FOR DAILY RECURRENCE & DETAILED LOGGING
-    // --------------------------------------------------------
+    private isInstrumentActiveForReminder(status?: string | null): boolean {
+        const s = (status || '').toLowerCase().trim();
+        return !ReminderService.SKIPPED_STATUSES.has(s);
+    }
+
+    private getTargetDateForReminder(inst: Instrument, reminderField?: string): Date | null {
+        const raw = reminderField === 'calibration_date' ? inst.last_calibration_date : inst.due_date;
+        if (!raw) return null;
+        const d = new Date(raw);
+        return isNaN(d.getTime()) ? null : d;
+    }
+
+    private getLocalDayDiff(targetDate: Date, refDate: Date, tzOffsetMinutes: number): number {
+        const offsetMs = tzOffsetMinutes * 60000;
+        const targetLocal = new Date(targetDate.getTime() + offsetMs);
+        const refLocal = new Date(refDate.getTime() + offsetMs);
+        const d1 = Date.UTC(targetLocal.getUTCFullYear(), targetLocal.getUTCMonth(), targetLocal.getUTCDate());
+        const d2 = Date.UTC(refLocal.getUTCFullYear(), refLocal.getUTCMonth(), refLocal.getUTCDate());
+        return Math.floor((d1 - d2) / (1000 * 60 * 60 * 24));
+    }
+
+    private buildScheduledSlot(
+        anchorDate: Date,
+        dayDelta: number,
+        timeString: string,
+        tzOffsetMinutes: number,
+    ): { scheduledTime: Date; dateKey: string; timeKey: string } | null {
+        if (!timeString || !/^\d{1,2}:\d{2}$/.test(timeString.trim())) {
+            return null;
+        }
+        const [hours, minutes] = timeString.trim().split(':').map(Number);
+        if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) {
+            return null;
+        }
+        const offsetMs = tzOffsetMinutes * 60000;
+        const localAnchor = new Date(anchorDate.getTime() + offsetMs);
+        const targetUtcMs =
+            Date.UTC(
+                localAnchor.getUTCFullYear(),
+                localAnchor.getUTCMonth(),
+                localAnchor.getUTCDate() + dayDelta,
+                hours,
+                minutes,
+                0,
+                0,
+            ) - offsetMs;
+
+        const scheduledTime = new Date(targetUtcMs);
+        const localSlot = new Date(targetUtcMs + offsetMs);
+        const yyyy = localSlot.getUTCFullYear();
+        const mm = String(localSlot.getUTCMonth() + 1).padStart(2, '0');
+        const dd = String(localSlot.getUTCDate()).padStart(2, '0');
+        const dateKey = `${yyyy}-${mm}-${dd}`;
+        const timeKey = `${String(hours).padStart(2, '0')}${String(minutes).padStart(2, '0')}`;
+        return { scheduledTime, dateKey, timeKey };
+    }
+
+    private async findCompanyInstruments(companyId?: string, createdById?: string): Promise<Instrument[]> {
+        if (companyId) {
+            return this.instrumentRepository.find({ where: { companyId } });
+        }
+        if (createdById) {
+            return this.instrumentRepository.find({ where: { created_by: { id: createdById } } });
+        }
+        return [];
+    }
+
+    private async findCompanySettings(companyId?: string, userId?: string): Promise<Setting | null> {
+        let config: Setting | null = null;
+        if (companyId) {
+            config = await this.settingRepository.findOne({ where: { companyId } });
+        }
+        if (!config && userId) {
+            config = await this.settingRepository.findOne({ where: { userId } });
+        }
+        return config;
+    }
+
+    // Core scheduling helper - timezone-safe single & bulk scheduling
     private async scheduleReminderJobs(reminder: ReminderFrequncy) {
         const isBulk = (reminder.email_mode || 'single') === 'bulk';
 
-        const instruments = await this.instrumentRepository.find({
-            where: { created_by: { id: reminder.created_by?.id }, companyId: reminder.companyId },
-        });
+        const instruments = await this.findCompanyInstruments(reminder.companyId, reminder.created_by?.id);
+        const activeInstruments = instruments.filter(
+            (i) => this.isInstrumentActiveForReminder(i.status) && !!this.getTargetDateForReminder(i, reminder.reminder_field),
+        );
 
         const offsetDays = this.convertToDays(reminder.reminder_start, reminder.reminder_start_unit);
         const when = (reminder.when || 'before').toLowerCase();
         const now = new Date();
-
-        // Dynamically get the timezone offset in minutes from environment, defaulting to 330 (IST)
         const tzOffsetMinutes = parseInt(process.env.TIMEZONE_OFFSET || '330', 10);
-        const tzOffsetHours = Math.floor(tzOffsetMinutes / 60);
-        const tzOffsetMins = tzOffsetMinutes % 60;
 
         this.logger.log(
-            `[SCHEDULER START] Mode=${isBulk ? 'BULK' : 'SINGLE'} | ${instruments.length} instruments | Reminder: ${reminder.id}`,
+            `[SCHEDULER START] Mode=${isBulk ? 'BULK' : 'SINGLE'} | ${activeInstruments.length}/${instruments.length} active instruments | Reminder: ${reminder.id}`,
         );
 
         const jobsToInsert: any[] = [];
+        const bulkDedupKeys = new Set<string>();
 
-        if (isBulk) {
-            // ── BULK MODE: one job per time-slot (instrumentId sentinel = 'ALL') ──────────
-            // We use a representative due-date (earliest instrument) to anchor the schedule.
-            // The handler will fetch all instruments at execution time.
-            const dueDates = instruments
-                .filter((i) => !!i.due_date)
-                .map((i) => new Date(i.due_date));
-
-            if (dueDates.length === 0) {
-                this.logger.log('[JOB BATCH] No instruments with due_date — skipping bulk schedule.');
-                return;
-            }
-
-            // For "before" mode we base schedule on the EARLIEST due date so reminders cover every instrument
-            const anchorDate = when === 'after'
-                ? new Date(Math.max(...dueDates.map((d) => d.getTime())))
-                : new Date(Math.min(...dueDates.map((d) => d.getTime())));
-
+        const computeDayDeltas = (): number[] => {
             if (when === 'before' && offsetDays > 0) {
                 const maxMails = reminder.no_of_mails && reminder.no_of_mails > 0 ? reminder.no_of_mails : offsetDays;
                 const limit = Math.max(1, offsetDays - maxMails + 1);
-
+                const deltas: number[] = [];
                 for (let daysBefore = offsetDays; daysBefore >= limit; daysBefore--) {
-                    const scheduledDay = new Date(anchorDate);
-                    scheduledDay.setDate(anchorDate.getDate() - daysBefore);
+                    deltas.push(-daysBefore);
+                }
+                return deltas;
+            }
+            if (when === 'after') {
+                return [offsetDays];
+            }
+            return [0];
+        };
 
-                    for (const mt of reminder.mail_times || []) {
-                        const timeString = mt.time;
-                        const [hours, minutes] = timeString.split(':').map(Number);
-                        const scheduledTime = new Date(scheduledDay);
-                        scheduledTime.setUTCHours(hours - tzOffsetHours, minutes - tzOffsetMins, 0, 0);
+        const dayDeltas = computeDayDeltas();
 
-                        if (scheduledTime > now) {
-                            const dateKey = scheduledDay.toISOString().substring(0, 10);
-                            const timeKey = timeString.replace(':', '');
-                            const key = `${reminder.id}_ALL_${dateKey}_${timeKey}`;
+        for (const inst of activeInstruments) {
+            const targetDate = this.getTargetDateForReminder(inst, reminder.reminder_field);
+            if (!targetDate) continue;
+
+            for (const dayDelta of dayDeltas) {
+                for (const mt of reminder.mail_times || []) {
+                    const slot = this.buildScheduledSlot(targetDate, dayDelta, mt?.time || '', tzOffsetMinutes);
+                    if (!slot || slot.scheduledTime <= now) continue;
+
+                    if (isBulk) {
+                        const bulkKey = `${reminder.id}_ALL_${slot.dateKey}_${slot.timeKey}`;
+                        if (!bulkDedupKeys.has(bulkKey)) {
+                            bulkDedupKeys.add(bulkKey);
                             jobsToInsert.push({
                                 data: { reminderId: reminder.id, instrumentId: 'ALL' },
-                                startAfter: scheduledTime,
-                                singletonKey: key,
+                                startAfter: slot.scheduledTime,
+                                singletonKey: bulkKey,
                             });
                         }
-                    }
-                }
-            } else {
-                const scheduledDay = new Date(anchorDate);
-                if (when === 'after') scheduledDay.setDate(scheduledDay.getDate() + offsetDays);
-
-                for (const mt of reminder.mail_times || []) {
-                    const timeString = mt.time;
-                    const [hours, minutes] = timeString.split(':').map(Number);
-                    const scheduledTime = new Date(scheduledDay);
-                    scheduledTime.setUTCHours(hours - tzOffsetHours, minutes - tzOffsetMins, 0, 0);
-
-                    if (scheduledTime > now) {
-                        const key = `${reminder.id}_ALL_${timeString.replace(':', '')}`;
+                    } else {
+                        const singleKey = `${reminder.id}_${inst.id}_${slot.dateKey}_${slot.timeKey}`;
                         jobsToInsert.push({
-                            data: { reminderId: reminder.id, instrumentId: 'ALL' },
-                            startAfter: scheduledTime,
-                            singletonKey: key,
+                            data: { reminderId: reminder.id, instrumentId: inst.id },
+                            startAfter: slot.scheduledTime,
+                            singletonKey: singleKey,
                         });
-                    }
-                }
-            }
-
-        } else {
-            // ── SINGLE MODE: one job per instrument per time-slot (original behavior) ───
-            for (const inst of instruments) {
-                if (!inst.due_date) {
-                    this.logger.debug(`[SKIPPED] Instrument ${inst.name} (${inst.id}) has no due_date.`);
-                    continue;
-                }
-
-                if (when === 'before' && offsetDays > 0) {
-                    const maxMails = reminder.no_of_mails && reminder.no_of_mails > 0 ? reminder.no_of_mails : offsetDays;
-                    const limit = Math.max(1, offsetDays - maxMails + 1);
-
-                    for (let daysBefore = offsetDays; daysBefore >= limit; daysBefore--) {
-                        const scheduledDay = new Date(inst.due_date);
-                        scheduledDay.setDate(inst.due_date.getDate() - daysBefore);
-
-                        for (const mt of reminder.mail_times || []) {
-                            const timeString = mt.time;
-                            const [hours, minutes] = timeString.split(':').map(Number);
-                            const scheduledTime = new Date(scheduledDay);
-                            scheduledTime.setUTCHours(hours - tzOffsetHours, minutes - tzOffsetMins, 0, 0);
-
-                            if (scheduledTime > now) {
-                                const dateKey = scheduledDay.toISOString().substring(0, 10);
-                                const timeKey = timeString.replace(':', '');
-                                const key = `${reminder.id}_${inst.id}_${dateKey}_${timeKey}`;
-                                jobsToInsert.push({
-                                    data: { reminderId: reminder.id, instrumentId: inst.id },
-                                    startAfter: scheduledTime,
-                                    singletonKey: key,
-                                });
-                            }
-                        }
-                    }
-                } else {
-                    const scheduledDay = new Date(inst.due_date);
-                    if (when === 'after') scheduledDay.setDate(scheduledDay.getDate() + offsetDays);
-
-                    for (const mt of reminder.mail_times || []) {
-                        const timeString = mt.time;
-                        const [hours, minutes] = timeString.split(':').map(Number);
-                        const scheduledTime = new Date(scheduledDay);
-                        scheduledTime.setUTCHours(hours - tzOffsetHours, minutes - tzOffsetMins, 0, 0);
-
-                        if (scheduledTime > now) {
-                            const key = `${reminder.id}_${inst.id}_${timeString.replace(':', '')}`;
-                            jobsToInsert.push({
-                                data: { reminderId: reminder.id, instrumentId: inst.id },
-                                startAfter: scheduledTime,
-                                singletonKey: key,
-                            });
-                        }
                     }
                 }
             }
@@ -319,6 +327,7 @@ export class ReminderService {
     }
 
     async saveReminder(data: any) {
+        const savedReminders: ReminderFrequncy[] = [];
         for (const item of data.items) {
             const saveData = {
                 no_of_mails: item.no_of_mails,
@@ -340,11 +349,12 @@ export class ReminderService {
 
             const entity = this.remainderRepository.create(saveData);
             const saved = await this.remainderRepository.save(entity);
+            savedReminders.push(saved);
 
             await this.scheduleReminderJobs(saved);
         }
 
-        return { message: "Reminder saved successfully" };
+        return { message: "Reminder saved successfully", reminders: savedReminders };
     }
 
 
@@ -422,9 +432,9 @@ export class ReminderService {
         const priority = r.priority || 'normal';
         const isBulk = (r.email_mode || 'single') === 'bulk';
 
-        const config = await this.settingRepository.findOne({ where: { userId: r.created_by.id } });
+        const config = await this.findCompanySettings(r.companyId, r.created_by.id);
         if (!config) {
-            this.logger.warn(`Missing mail config for: ${r.created_by.id}`);
+            this.logger.warn(`Missing mail config for company=${r.companyId} / user=${r.created_by.id}`);
             return;
         }
 
@@ -440,20 +450,32 @@ export class ReminderService {
 
         const priorityLabel =
             priority === 'high' ? '[HIGH PRIORITY]' : priority === 'normal' ? '[NORMAL]' : '[LOW]';
+        const tzOffsetMinutes = parseInt(process.env.TIMEZONE_OFFSET || '330', 10);
+        const now = new Date();
 
         // ── BULK MODE ──────────────────────────────────────────────────────────────────
         if (isBulk || instrumentId === 'ALL') {
-            const instruments = await this.instrumentRepository.find({
-                where: { created_by: { id: r.created_by.id }, companyId: r.companyId },
-            });
+            const instruments = await this.findCompanyInstruments(r.companyId, r.created_by.id);
 
-            const dueInstruments = instruments.filter((i) => {
-                const s = (i.status || '').toLowerCase().trim();
-                return !!i.due_date && s !== 'sent for calibration';
-            });
+            const dueInstruments = instruments
+                .filter((i) => {
+                    if (!this.isInstrumentActiveForReminder(i.status)) return false;
+                    const targetDate = this.getTargetDateForReminder(i, r.reminder_field);
+                    if (!targetDate) return false;
+                    const diffDays = this.getLocalDayDiff(targetDate, now, tzOffsetMinutes);
+                    if (when === 'after') {
+                        return diffDays <= -offsetDays;
+                    }
+                    return diffDays >= 0 && diffDays <= offsetDays;
+                })
+                .sort((a, b) => {
+                    const da = this.getTargetDateForReminder(a, r.reminder_field)?.getTime() || 0;
+                    const db = this.getTargetDateForReminder(b, r.reminder_field)?.getTime() || 0;
+                    return da - db;
+                });
 
             if (dueInstruments.length === 0) {
-                this.logger.warn(`[BULK] No instruments with due_date (or all sent for calibration) for reminder ${r.id}`);
+                this.logger.warn(`[BULK] No active instruments due within window (${when} ${offsetDays}d) for reminder ${r.id}`);
                 return;
             }
 
@@ -485,6 +507,7 @@ export class ReminderService {
             }
 
             const bulkCols = r.bulk_columns || config.defaultBulkReminderColumns || ['sino', 'name', 'id_code', 'location', 'due_date'];
+            const renderedTemplate = (r.mail_template || 'Please find the list of instruments due for calibration.').replace(/\n/g, '<br/>');
 
             // 1. Send to Global Recipients (all due instruments across all locations)
             if (globalRecipients.size > 0) {
@@ -492,7 +515,7 @@ export class ReminderService {
                 const tableHtml = this.buildBulkInstrumentsTableHtml(dueInstruments, bulkCols);
                 const html = `
                     <div style="font-family:sans-serif;">
-                        <p>${r.mail_template || 'Please find the list of instruments due for calibration.'}</p>
+                        <p>${renderedTemplate}</p>
                         ${tableHtml}
                         <br/>
                         <p>Priority: <b>${priority.toUpperCase()}</b></p>
@@ -500,7 +523,13 @@ export class ReminderService {
                     </div>`;
                 const subject = `${priorityLabel} Calibration Reminder: ${dueInstruments.length} instrument${dueInstruments.length > 1 ? 's' : ''} due`;
 
-                await this.mailerService.sendMail({ to: globalRecipList, subject, html, userId: r.created_by.id });
+                await this.mailerService.sendMail({
+                    to: globalRecipList,
+                    subject,
+                    html,
+                    userId: r.created_by.id,
+                    companyId: r.companyId,
+                });
                 this.logger.log(`[BULK EMAIL SENT - GLOBAL] ${dueInstruments.length} instruments → ${globalRecipList.join(', ')}`);
             }
 
@@ -515,7 +544,7 @@ export class ReminderService {
                     const tableHtml = this.buildBulkInstrumentsTableHtml(locInstruments, bulkCols);
                     const html = `
                         <div style="font-family:sans-serif;">
-                            <p>${r.mail_template || 'Please find the list of instruments due for calibration.'}</p>
+                            <p>${renderedTemplate}</p>
                             ${tableHtml}
                             <br/>
                             <p>Priority: <b>${priority.toUpperCase()}</b></p>
@@ -523,7 +552,13 @@ export class ReminderService {
                         </div>`;
                     const subject = `${priorityLabel} Calibration Reminder [Location: ${locInstruments[0]?.location || locKey}]: ${locInstruments.length} instrument${locInstruments.length > 1 ? 's' : ''} due`;
 
-                    await this.mailerService.sendMail({ to: locEmails, subject, html, userId: r.created_by.id });
+                    await this.mailerService.sendMail({
+                        to: locEmails,
+                        subject,
+                        html,
+                        userId: r.created_by.id,
+                        companyId: r.companyId,
+                    });
                     this.logger.log(`[BULK EMAIL SENT - LOCATION: ${locKey}] ${locInstruments.length} instruments → ${locEmails.join(', ')}`);
                 }
             }
@@ -541,11 +576,9 @@ export class ReminderService {
 
         // ── SINGLE MODE ────────────────────────────────────────────────────────────────
         const inst = await this.instrumentRepository.findOne({
-            where: {
-                id: instrumentId,
-                created_by: { id: r.created_by.id },
-                companyId: r.companyId,
-            },
+            where: r.companyId
+                ? { id: instrumentId, companyId: r.companyId }
+                : { id: instrumentId, created_by: { id: r.created_by.id } },
         });
 
         if (!inst) {
@@ -553,8 +586,8 @@ export class ReminderService {
             return;
         }
 
-        if ((inst.status || '').toLowerCase().trim() === 'sent for calibration') {
-            this.logger.log(`[SKIPPED REMINDER] Instrument ${inst.id_code} is "Sent for Calibration" — reminders paused.`);
+        if (!this.isInstrumentActiveForReminder(inst.status)) {
+            this.logger.log(`[SKIPPED REMINDER] Instrument ${inst.id_code} has status "${inst.status}" — reminders paused.`);
             return;
         }
 
@@ -565,11 +598,13 @@ export class ReminderService {
             return;
         }
 
+        const singleDate = this.getTargetDateForReminder(inst, r.reminder_field);
         const html =
             (r.mail_template || '')
-                .replace('{{device_name}}', inst.name || '')
-                .replace('{{serial_number}}', inst.id_code || inst.serial_no || '')
-                .replace('{{calibration_date}}', inst.due_date ? inst.due_date.toDateString() : '') +
+                .replace(/\{\{device_name\}\}/g, inst.name || '')
+                .replace(/\{\{serial_number\}\}/g, inst.id_code || inst.serial_no || '')
+                .replace(/\{\{calibration_date\}\}/g, singleDate ? singleDate.toDateString() : '')
+                .replace(/\n/g, '<br/>') +
             `<br/><br/>Location: <b>${inst.location || 'N/A'}</b>` +
             `<br/>Priority: <b>${priority.toUpperCase()}</b>` +
             `<br/>Reminder: ${when.toUpperCase()} ${offsetDays} days`;
@@ -579,6 +614,7 @@ export class ReminderService {
             subject: `${priorityLabel} Reminder: ${inst.name}`,
             html,
             userId: r.created_by.id,
+            companyId: r.companyId,
         });
 
         await this.notificationsService.createNotification({
@@ -592,15 +628,59 @@ export class ReminderService {
         this.logger.log(`[SINGLE EMAIL SENT] ${inst.name} → ${recipients.join(', ')}`);
     }
 
-    // Helper for listing reminders (unchanged)
+    async triggerReminderTest(
+        reminderId: string,
+        companyId?: string,
+        isSuperAdmin: boolean = false,
+        instrumentId?: string,
+    ) {
+        const reminder = await this.remainderRepository.findOne({
+            where: { id: reminderId, isactive: true },
+            relations: ['created_by'],
+        });
+        if (!reminder) {
+            throw new NotFoundException('Active reminder not found');
+        }
+        if (reminder.companyId && !isSuperAdmin && companyId && reminder.companyId !== companyId) {
+            throw new ForbiddenException('Access denied to reminder from another company');
+        }
+
+        const isBulk = (reminder.email_mode || 'single') === 'bulk';
+        let targetInstrumentId = instrumentId || 'ALL';
+
+        if (!isBulk && !instrumentId) {
+            const instruments = await this.findCompanyInstruments(reminder.companyId, reminder.created_by?.id);
+            const candidate = instruments.find(
+                (i) => this.isInstrumentActiveForReminder(i.status) && !!this.getTargetDateForReminder(i, reminder.reminder_field),
+            );
+            if (!candidate) {
+                throw new NotFoundException('No active instrument with target date found for single test');
+            }
+            targetInstrumentId = candidate.id;
+        }
+
+        await this.processSingleReminder(reminderId, targetInstrumentId);
+        return {
+            message: `${isBulk ? 'Bulk' : 'Single'} reminder executed successfully`,
+            mode: isBulk ? 'bulk' : 'single',
+            instrumentId: targetInstrumentId,
+        };
+    }
+
+    // Helper for listing reminders (company-scoped when companyId is provided)
     async fetchrequencyData(query: any) {
         return this.remainderRepository.find({
-            where: {
-                created_by: { id: query.created_by },
-                companyId: query.companyId,
-                recipient_role: query.recipient_role,
-                isactive: true,
-            },
+            where: query.companyId
+                ? {
+                    companyId: query.companyId,
+                    recipient_role: query.recipient_role,
+                    isactive: true,
+                }
+                : {
+                    created_by: { id: query.created_by },
+                    recipient_role: query.recipient_role,
+                    isactive: true,
+                },
         });
     }
 
