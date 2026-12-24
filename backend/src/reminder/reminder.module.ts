@@ -14,10 +14,11 @@ import { NotificationsModule } from 'src/notifications/notifications.module';
 
 import { LocationEmail } from 'src/settings/entities/location-email.entity';
 import { StatusNotificationService } from './status-notification.service';
+import { Calibration } from 'src/calibration/calibration.entity';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([ReminderFrequncy, Instrument, Setting, LocationEmail]),
+    TypeOrmModule.forFeature([ReminderFrequncy, Instrument, Setting, LocationEmail, Calibration]),
     MailerModule,
     NotificationsModule
   ],
