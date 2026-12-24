@@ -1,10 +1,11 @@
-import { Injectable, Logger, NotFoundException, ForbiddenException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, ForbiddenException, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { Instrument } from 'src/instruments/instrument.entity';
 import { Setting } from 'src/settings/entities/setting.entity';
 import { MailerService } from 'src/mail/mailer.service';
 import { ReminderFrequncy } from './reminder.entity';
+import { Calibration } from 'src/calibration/calibration.entity';
 
 import { ReminderJob } from './reminder.job';
 import { JobService } from '@loctax/nest-pg-boss';
@@ -13,9 +14,99 @@ import * as PGBoss from 'pg-boss';
 
 import { NotificationsService } from 'src/notifications/notifications.service';
 
+type ApprovalWorkflowField = 'review_pending' | 'approval_pending';
+
+function escapeHtml(str: unknown): string {
+    if (str === null || str === undefined) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
 @Injectable()
 export class ReminderService {
     private readonly logger = new Logger(ReminderService.name);
+    private readonly dispatchedWorkflowSlots = new Map<string, string>();
+
+    private static readonly APPROVAL_STAGE_CONFIG: Record<
+        ApprovalWorkflowField,
+        {
+            label: string;
+            statuses: string[];
+            notificationType: string;
+            notificationTitle: string;
+            defaultIntro: string;
+        }
+    > = {
+        review_pending: {
+            label: 'Review Pending',
+            statuses: ['Calibration Completed', 'Pending Review'],
+            notificationType: 'calibration_review_pending',
+            notificationTitle: 'Calibration Review Pending List',
+            defaultIntro: 'Please find the list of calibration records pending review.',
+        },
+        approval_pending: {
+            label: 'Approval Pending',
+            statuses: ['Reviewed', 'Pending Approval'],
+            notificationType: 'calibration_approval_pending',
+            notificationTitle: 'Calibration Approval Pending List',
+            defaultIntro: 'Please find the list of calibration records reviewed and pending approval.',
+        },
+    };
+
+    private static readonly PRIORITY_EMAIL_THEMES: Record<
+        string,
+        {
+            label: string;
+            headerBg: string;
+            tableHeaderBg: string;
+            bannerBg: string;
+            bannerBorder: string;
+            badgeBg: string;
+            badgeText: string;
+            headerPillBg: string;
+            headerPillText: string;
+            urgentNotice?: string;
+        }
+    > = {
+        high: {
+            label: 'HIGH',
+            headerBg: '#991b1b',
+            tableHeaderBg: '#b91c1c',
+            bannerBg: '#fef2f2',
+            bannerBorder: '#fecaca',
+            badgeBg: '#dc2626',
+            badgeText: '#ffffff',
+            headerPillBg: '#fee2e2',
+            headerPillText: '#991b1b',
+            urgentNotice: 'Action Required: Immediate attention requested.',
+        },
+        normal: {
+            label: 'NORMAL',
+            headerBg: '#1e3a8a',
+            tableHeaderBg: '#1d4ed8',
+            bannerBg: '#eff6ff',
+            bannerBorder: '#bfdbfe',
+            badgeBg: '#2563eb',
+            badgeText: '#ffffff',
+            headerPillBg: '#dbeafe',
+            headerPillText: '#1e3a8a',
+        },
+        low: {
+            label: 'LOW',
+            headerBg: '#334155',
+            tableHeaderBg: '#475569',
+            bannerBg: '#f8fafc',
+            bannerBorder: '#cbd5e1',
+            badgeBg: '#64748b',
+            badgeText: '#ffffff',
+            headerPillBg: '#e2e8f0',
+            headerPillText: '#334155',
+        },
+    };
 
     constructor(
         @InjectRepository(Instrument)
@@ -33,6 +124,10 @@ export class ReminderService {
         private readonly reminderJobService: JobService<{ reminderId: string, instrumentId: string }>,
         
         private readonly notificationsService: NotificationsService,
+
+        @Optional()
+        @InjectRepository(Calibration)
+        private readonly calibrationRepository?: Repository<Calibration>,
 
     ) { }
 
@@ -149,8 +244,96 @@ export class ReminderService {
         return config;
     }
 
+    private isApprovalWorkflowField(field?: string | null): field is ApprovalWorkflowField {
+        return field === 'review_pending' || field === 'approval_pending';
+    }
+
+    private normalizeTimeHHmm(val?: string | null): string | null {
+        if (!val) return null;
+        const match = String(val).trim().match(/^(\d{1,2}):(\d{2})/);
+        if (!match) return null;
+        const h = Number(match[1]);
+        const m = Number(match[2]);
+        if (h < 0 || h > 23 || m < 0 || m > 59) return null;
+        return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+    }
+
+    private formatIstDate(val?: Date | string | null): string {
+        if (!val) return '-';
+        const d = new Date(val);
+        if (isNaN(d.getTime())) return '-';
+        return new Intl.DateTimeFormat('en-GB', {
+            timeZone: 'Asia/Kolkata',
+            day: '2-digit',
+            month: 'short',
+            year: 'numeric',
+        }).format(d);
+    }
+
+    private formatIstDateTimeSlot(val?: Date | string | null): string | null {
+        if (!val) return null;
+        const d = new Date(val);
+        if (isNaN(d.getTime())) return null;
+        const dateStr = new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Asia/Kolkata',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+        }).format(d);
+        const timeStr = new Intl.DateTimeFormat('en-GB', {
+            timeZone: 'Asia/Kolkata',
+            hour: '2-digit',
+            minute: '2-digit',
+            hourCycle: 'h23',
+        }).format(d);
+        return `${dateStr} ${timeStr}`;
+    }
+
+    private getRoleRawRecipients(config: Setting, recipientRole?: string | null): any[] {
+        const role = (recipientRole || '').toLowerCase();
+        if (role.includes('junior')) return config.juniorRecipients || [];
+        if (role.includes('senior')) return config.seniorRecipients || [];
+        return config.supervisorRecipients || [];
+    }
+
+    private extractAllRecipientEmails(rawRecipients: any[]): string[] {
+        if (!Array.isArray(rawRecipients) || rawRecipients.length === 0) return [];
+        const emails = new Set<string>();
+        for (const item of rawRecipients) {
+            if (!item) continue;
+            if (typeof item === 'string') {
+                const email = item.trim();
+                if (email) emails.add(email);
+            } else if (typeof item === 'object' && item.email) {
+                const email = String(item.email).trim();
+                if (email) emails.add(email);
+            }
+        }
+        return Array.from(emails);
+    }
+
+    private parseMailTimesList(raw: any): { time?: string }[] {
+        if (Array.isArray(raw)) return raw;
+        if (typeof raw === 'string') {
+            try {
+                const parsed = JSON.parse(raw);
+                if (Array.isArray(parsed)) return parsed;
+            } catch {
+                return [{ time: raw }];
+            }
+        }
+        return [];
+    }
+
     // Core scheduling helper - timezone-safe single & bulk scheduling
     private async scheduleReminderJobs(reminder: ReminderFrequncy) {
+        if (this.isApprovalWorkflowField(reminder.reminder_field)) {
+            this.logger.log(
+                `[SCHEDULER SKIP] Approval workflow reminder ${reminder.id} (${reminder.reminder_field}) runs daily at configured mail_times.`,
+            );
+            return;
+        }
+
         const isBulk = (reminder.email_mode || 'single') === 'bulk';
 
         const instruments = await this.findCompanyInstruments(reminder.companyId, reminder.created_by?.id);
@@ -316,7 +499,7 @@ export class ReminderService {
         }).join('');
 
         return `
-            <table style="width:100%;border-collapse:collapse;margin-top:16px;font-family:sans-serif;font-size:14px;">
+            <table style="width:100%;border-collapse:collapse;margin-top:12px;font-family:sans-serif;font-size:14px;">
                 <thead>
                     <tr style="background:#2563eb;color:#fff;">
                         ${headerCells}
@@ -326,24 +509,342 @@ export class ReminderService {
             </table>`;
     }
 
+    private buildApprovalStageTableHtml(
+        calibrations: Calibration[],
+        stage: ApprovalWorkflowField,
+        tableHeaderBg = '#1d4ed8',
+    ): string {
+        const columns: Array<{ label: string; cellStyle?: string; headerStyle?: string; render: (cal: Calibration, idx: number) => string }> = [
+            {
+                label: '#',
+                headerStyle: 'width:34px;text-align:center;',
+                cellStyle: 'text-align:center;color:#64748b;',
+                render: (_cal, idx) => escapeHtml(idx + 1),
+            },
+            {
+                label: 'Certificate No',
+                cellStyle: 'font-weight:600;color:#0f172a;white-space:nowrap;',
+                render: (cal) => escapeHtml(cal.certificate_number || '-'),
+            },
+            { label: 'Instrument', render: (cal) => escapeHtml(cal.instrument?.name || '-') },
+            { label: 'ID Code / Serial No', render: (cal) => escapeHtml(cal.instrument?.id_code || cal.instrument?.serial_no || '-') },
+            { label: 'Calibrated By', render: (cal) => escapeHtml(cal.calibrated_by || '-') },
+            {
+                label: 'Cal. Date',
+                cellStyle: 'white-space:nowrap;',
+                render: (cal) => escapeHtml(this.formatIstDate(cal.calibration_date)),
+            },
+            ...(stage === 'approval_pending'
+                ? [{ label: 'Reviewed By', render: (cal: Calibration) => escapeHtml(cal.reviewed_by || '-') }]
+                : []),
+            {
+                label: 'Verdict',
+                cellStyle: 'white-space:nowrap;',
+                render: (cal) => {
+                    const verdict = (cal.verdict || '-').toUpperCase();
+                    const pill =
+                        verdict === 'PASS'
+                            ? 'background:#dcfce7;color:#166534;'
+                            : verdict === 'FAIL'
+                              ? 'background:#fee2e2;color:#991b1b;'
+                              : 'background:#f1f5f9;color:#374151;';
+                    return `<span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;${pill}">${escapeHtml(cal.verdict || '-')}</span>`;
+                },
+            },
+            {
+                label: 'Approval Status',
+                cellStyle: 'white-space:nowrap;',
+                render: (cal) => {
+                    const rawStatus = cal.approval_status || '-';
+                    const lower = rawStatus.toLowerCase();
+                    const pill = lower.includes('review') && !lower.includes('pending review')
+                        ? 'background:#dbeafe;color:#1e40af;'
+                        : 'background:#fef3c7;color:#92400e;';
+                    return `<span style="display:inline-block;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:600;${pill}">${escapeHtml(rawStatus)}</span>`;
+                },
+            },
+        ];
+
+        const headerCells = columns
+            .map(
+                (c) =>
+                    `<th style="padding:8px 10px;text-align:left;font-size:12px;font-weight:600;color:#ffffff;border-right:1px solid rgba(255,255,255,0.16);${c.headerStyle || ''}">${escapeHtml(c.label)}</th>`,
+            )
+            .join('');
+
+        const tableRows = calibrations
+            .map((cal, i) => {
+                const rowBg = i % 2 === 0 ? '#ffffff' : '#f8fafc';
+                const cells = columns
+                    .map(
+                        (c) =>
+                            `<td style="padding:7px 10px;border-bottom:1px solid #e2e8f0;border-right:1px solid #f1f5f9;font-size:12.5px;color:#1e293b;${c.cellStyle || ''}">${c.render(cal, i)}</td>`,
+                    )
+                    .join('');
+                return `<tr style="background:${rowBg};">${cells}</tr>`;
+            })
+            .join('');
+
+        return [
+            '<table style="width:100%;border-collapse:collapse;margin:0;font-family:\'Segoe UI\',Roboto,Arial,sans-serif;">',
+            `<thead><tr style="background:${tableHeaderBg};">${headerCells}</tr></thead>`,
+            `<tbody>${tableRows}</tbody>`,
+            '</table>',
+        ].join('');
+    }
+
+    private async findPendingCalibrationsForStage(
+        stage: ApprovalWorkflowField,
+        companyId?: string,
+        createdById?: string,
+        calibrationId?: string,
+    ): Promise<Calibration[]> {
+        if (!this.calibrationRepository) return [];
+        const stageConfig = ReminderService.APPROVAL_STAGE_CONFIG[stage];
+        const where: any = {
+            approval_status: In(stageConfig.statuses),
+        };
+        if (companyId) where.companyId = companyId;
+        else if (createdById) where.created_by = { id: createdById };
+        if (calibrationId) where.id = calibrationId;
+
+        return this.calibrationRepository.find({
+            where,
+            relations: ['instrument'],
+            order: { calibration_date: 'DESC', created_at: 'DESC' },
+        });
+    }
+
+    private formatApprovalTemplateHtml(template: string, cal?: Calibration): string {
+        const normalized = String(template || '')
+            .replace(/\r\n/g, '\n')
+            .trim()
+            .replace(/\n{2,}/g, '\n');
+        let safe = escapeHtml(normalized);
+        if (cal) {
+            const instName = escapeHtml(cal.instrument?.name || '-');
+            const idCode = escapeHtml(cal.instrument?.id_code || cal.instrument?.serial_no || '-');
+            const calDate = escapeHtml(this.formatIstDate(cal.calibration_date));
+            const certNo = escapeHtml(cal.certificate_number || '-');
+            const approvalStatus = escapeHtml(cal.approval_status || '-');
+            safe = safe
+                .replace(/\{\{device_name\}\}/g, instName)
+                .replace(/\{\{serial_number\}\}/g, idCode)
+                .replace(/\{\{calibration_date\}\}/g, calDate)
+                .replace(/\{\{certificate_number\}\}/g, certNo)
+                .replace(/\{\{approval_status\}\}/g, approvalStatus);
+        }
+        return safe.replace(/\n/g, '<br/>');
+    }
+
+    private buildApprovalWorkflowEmailHtml(params: {
+        stage: ApprovalWorkflowField;
+        stageLabel: string;
+        priority: string;
+        totalPending: number;
+        introHtml: string;
+        tableHtml: string;
+        scheduledTimeLabel?: string;
+    }): string {
+        const themeKey = (params.priority || 'normal').toLowerCase();
+        const theme = ReminderService.PRIORITY_EMAIL_THEMES[themeKey] || ReminderService.PRIORITY_EMAIL_THEMES.normal;
+        const scheduleMeta = params.scheduledTimeLabel
+            ? ` &bull; Daily ${escapeHtml(params.scheduledTimeLabel)} IST`
+            : '';
+        const urgentCallout = theme.urgentNotice
+            ? `<span style="margin-left:8px;color:#b91c1c;font-weight:700;">&#9888; ${escapeHtml(theme.urgentNotice)}</span>`
+            : '';
+
+        return [
+            '<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:980px;border:1px solid #cbd5e1;border-collapse:collapse;font-family:\'Segoe UI\',Roboto,Arial,sans-serif;background:#ffffff;">',
+            // Header Banner
+            `<tr><td style="background:${theme.headerBg};padding:11px 14px;color:#ffffff;">`,
+            '<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;"><tr>',
+            '<td style="vertical-align:middle;">',
+            `<div style="font-size:15px;font-weight:700;letter-spacing:0.2px;color:#ffffff;margin:0;line-height:1.25;">Calibration ${escapeHtml(params.stageLabel)} List</div>`,
+            `<div style="font-size:11px;color:rgba(255,255,255,0.86);margin-top:2px;line-height:1.2;">Gaugemaster Calibration Workflow${scheduleMeta}</div>`,
+            '</td>',
+            '<td style="text-align:right;vertical-align:middle;white-space:nowrap;">',
+            `<span style="display:inline-block;padding:4px 10px;border-radius:999px;background:${theme.headerPillBg};color:${theme.headerPillText};font-size:11px;font-weight:800;letter-spacing:0.4px;">${themeKey === 'high' ? '&#9650; ' : ''}${escapeHtml(theme.label)} PRIORITY</span>`,
+            '</td>',
+            '</tr></table>',
+            '</td></tr>',
+            // Compact Intro + Summary Bar
+            `<tr><td style="background:${theme.bannerBg};border-bottom:1px solid ${theme.bannerBorder};padding:9px 14px;color:#1e293b;font-size:13px;line-height:1.45;">`,
+            `<div>${params.introHtml}</div>`,
+            '<div style="margin-top:6px;font-size:12.5px;">',
+            `<span style="display:inline-block;padding:2px 9px;border-radius:4px;background:#ffffff;border:1px solid ${theme.bannerBorder};color:#0f172a;font-weight:600;">Total Pending: <b style="color:${theme.headerBg};">${params.totalPending}</b></span>`,
+            `<span style="display:inline-block;margin-left:6px;padding:2px 9px;border-radius:4px;background:${theme.badgeBg};color:${theme.badgeText};font-size:11.5px;font-weight:700;">Priority: ${escapeHtml(theme.label)}</span>`,
+            urgentCallout,
+            '</div>',
+            '</td></tr>',
+            // Data Table Flush Below
+            `<tr><td style="padding:0;">${params.tableHtml}</td></tr>`,
+            // Compact Footer
+            '<tr><td style="background:#f8fafc;border-top:1px solid #e2e8f0;padding:7px 14px;font-size:11px;color:#64748b;">',
+            'Automated notification from Gaugemaster Calibration Management System.',
+            '</td></tr>',
+            '</table>',
+        ].join('');
+    }
+
+    private async dispatchApprovalWorkflowReminder(
+        r: ReminderFrequncy,
+        targetCalibrationId?: string,
+        scheduledTimeLabel?: string,
+    ): Promise<{ sent: boolean; recordCount: number; recipients: string[]; stageLabel: string }> {
+        const stage = r.reminder_field as ApprovalWorkflowField;
+        const stageCfg = ReminderService.APPROVAL_STAGE_CONFIG[stage];
+
+        const config = await this.findCompanySettings(r.companyId, r.created_by?.id);
+        if (!config) {
+            this.logger.warn(`Missing mail config for company=${r.companyId} / user=${r.created_by?.id}`);
+            return { sent: false, recordCount: 0, recipients: [], stageLabel: stageCfg.label };
+        }
+
+        const rawRecipients = this.getRoleRawRecipients(config, r.recipient_role);
+        const recipients = this.extractAllRecipientEmails(rawRecipients);
+        if (recipients.length === 0) {
+            this.logger.warn(`[APPROVAL REMINDER SKIP] No recipients configured for role "${r.recipient_role}"`);
+            return { sent: false, recordCount: 0, recipients: [], stageLabel: stageCfg.label };
+        }
+
+        const pending = await this.findPendingCalibrationsForStage(stage, r.companyId, r.created_by?.id, targetCalibrationId);
+        if (pending.length === 0) {
+            this.logger.log(`[APPROVAL REMINDER SKIP] 0 records in stage "${stageCfg.label}" for reminder ${r.id}`);
+            return { sent: false, recordCount: 0, recipients, stageLabel: stageCfg.label };
+        }
+
+        const priority = (r.priority || 'normal').toLowerCase();
+        const theme = ReminderService.PRIORITY_EMAIL_THEMES[priority] || ReminderService.PRIORITY_EMAIL_THEMES.normal;
+        const priorityLabel =
+            priority === 'high' ? '[HIGH PRIORITY]' : priority === 'normal' ? '[NORMAL]' : '[LOW]';
+        const isBulk = (r.email_mode || 'single') === 'bulk';
+
+        if (isBulk) {
+            const introHtml = this.formatApprovalTemplateHtml(r.mail_template || stageCfg.defaultIntro);
+            const tableHtml = this.buildApprovalStageTableHtml(pending, stage, theme.tableHeaderBg);
+            const html = this.buildApprovalWorkflowEmailHtml({
+                stage,
+                stageLabel: stageCfg.label,
+                priority,
+                totalPending: pending.length,
+                introHtml,
+                tableHtml,
+                scheduledTimeLabel,
+            });
+            const subject = `${priorityLabel} ${stageCfg.label} List: ${pending.length} calibration${pending.length > 1 ? 's' : ''} pending`;
+
+            await this.mailerService.sendMail({
+                to: recipients,
+                subject,
+                html,
+                userId: r.created_by?.id,
+                companyId: r.companyId,
+            });
+            this.logger.log(`[APPROVAL BULK SENT - ${stage}] ${pending.length} record(s) -> ${recipients.join(', ')}`);
+        } else {
+            for (const cal of pending) {
+                const bodyHtml = this.formatApprovalTemplateHtml(r.mail_template || stageCfg.defaultIntro, cal);
+                const tableHtml = this.buildApprovalStageTableHtml([cal], stage, theme.tableHeaderBg);
+                const html = this.buildApprovalWorkflowEmailHtml({
+                    stage,
+                    stageLabel: stageCfg.label,
+                    priority,
+                    totalPending: 1,
+                    introHtml: bodyHtml,
+                    tableHtml,
+                    scheduledTimeLabel,
+                });
+                const certLabel = cal.certificate_number || cal.instrument?.id_code || 'Calibration';
+                const subject = `${priorityLabel} ${stageCfg.label}: ${certLabel} (${cal.instrument?.name || 'Instrument'})`;
+
+                await this.mailerService.sendMail({
+                    to: recipients,
+                    subject,
+                    html,
+                    userId: r.created_by?.id,
+                    companyId: r.companyId,
+                });
+            }
+            this.logger.log(`[APPROVAL SINGLE SENT - ${stage}] ${pending.length} email(s) -> ${recipients.join(', ')}`);
+        }
+
+        await this.notificationsService.createNotification({
+            companyId: r.companyId,
+            userId: r.created_by?.id,
+            type: stageCfg.notificationType,
+            title: stageCfg.notificationTitle,
+            message: `${pending.length} calibration record(s) are currently in ${stageCfg.label}.`,
+        });
+
+        return { sent: true, recordCount: pending.length, recipients, stageLabel: stageCfg.label };
+    }
+
+    async processDailyApprovalFieldReminders(dateKey: string, timeStr: string): Promise<number> {
+        if (!this.calibrationRepository) return 0;
+
+        const reminders = await this.remainderRepository.find({
+            where: {
+                isactive: true,
+                reminder_field: In(Object.keys(ReminderService.APPROVAL_STAGE_CONFIG)),
+            },
+            relations: ['created_by'],
+        });
+
+        const normalizedNow = this.normalizeTimeHHmm(timeStr) || timeStr;
+        const slotKey = `${dateKey} ${normalizedNow}`;
+        let sentCount = 0;
+
+        for (const r of reminders) {
+            const times = this.parseMailTimesList(r.mail_times)
+                .map((mt) => this.normalizeTimeHHmm(mt?.time))
+                .filter((t): t is string => !!t);
+            if (!times.includes(normalizedNow)) continue;
+
+            if (this.dispatchedWorkflowSlots.get(r.id) === slotKey || this.formatIstDateTimeSlot(r.reminder_date) === slotKey) {
+                continue;
+            }
+
+            this.dispatchedWorkflowSlots.set(r.id, slotKey);
+            try {
+                const res = await this.dispatchApprovalWorkflowReminder(r, undefined, normalizedNow);
+                if (res.sent) {
+                    const dispatchedAt = new Date();
+                    await this.remainderRepository.update(r.id, { reminder_date: dispatchedAt });
+                    sentCount++;
+                }
+            } catch (err: any) {
+                this.dispatchedWorkflowSlots.delete(r.id);
+                this.logger.error(
+                    `Failed approval workflow reminder ${r.id} (${r.reminder_field}): ${err?.message}`,
+                    err?.stack,
+                );
+            }
+        }
+
+        return sentCount;
+    }
+
     async saveReminder(data: any) {
         const savedReminders: ReminderFrequncy[] = [];
         for (const item of data.items) {
+            const isApprovalWorkflow = this.isApprovalWorkflowField(item.reminder_field);
             const saveData = {
-                no_of_mails: item.no_of_mails,
-                when: item.when,
-                reminder_start: item.reminder_start,
-                reminder_start_unit: item.reminder_start_unit,
+                no_of_mails: item.no_of_mails || 1,
+                when: item.when || 'before',
+                reminder_start: item.reminder_start ?? 0,
+                reminder_start_unit: item.reminder_start_unit || 'Days',
                 reminder_field: item.reminder_field,
                 mail_template: item.mail_template,
                 created_by: item.created_by,
                 companyId: item.companyId,
                 mail_times: item.mail_times,
-                priority: item.priority,
+                priority: item.priority || 'normal',
                 recipient_role: item.recipient_role,
-                email_mode: item.email_mode || 'single',
+                email_mode: item.email_mode || (isApprovalWorkflow ? 'bulk' : 'single'),
                 bulk_columns: item.bulk_columns || ['sino', 'name', 'id_code', 'location', 'due_date'],
-                reminder_date: item.reminder_date || new Date(),
+                reminder_date: item.reminder_date || (isApprovalWorkflow ? new Date(0) : new Date()),
                 isactive: true
             };
 
@@ -428,9 +929,13 @@ export class ReminderService {
 
         const when = (r.when || 'before').toLowerCase();
         const offsetDays = this.convertToDays(r.reminder_start, r.reminder_start_unit);
-        const role = (r.recipient_role || '').toLowerCase();
         const priority = r.priority || 'normal';
         const isBulk = (r.email_mode || 'single') === 'bulk';
+
+        if (this.isApprovalWorkflowField(r.reminder_field)) {
+            await this.dispatchApprovalWorkflowReminder(r, instrumentId === 'ALL' ? undefined : instrumentId);
+            return;
+        }
 
         const config = await this.findCompanySettings(r.companyId, r.created_by.id);
         if (!config) {
@@ -438,10 +943,7 @@ export class ReminderService {
             return;
         }
 
-        let rawRecipients: any[] = [];
-        if (role.includes('junior')) rawRecipients = config.juniorRecipients || [];
-        else if (role.includes('senior')) rawRecipients = config.seniorRecipients || [];
-        else rawRecipients = config.supervisorRecipients || [];
+        const rawRecipients = this.getRoleRawRecipients(config, r.recipient_role);
 
         if ((rawRecipients || []).length === 0) {
             this.logger.warn(`No recipients configured for role: ${r.recipient_role}`);
@@ -646,6 +1148,42 @@ export class ReminderService {
         }
 
         const isBulk = (reminder.email_mode || 'single') === 'bulk';
+
+        if (this.isApprovalWorkflowField(reminder.reminder_field)) {
+            let targetCalibrationId: string | undefined = instrumentId && instrumentId !== 'ALL' ? instrumentId : undefined;
+            if (!isBulk && !targetCalibrationId) {
+                const pending = await this.findPendingCalibrationsForStage(
+                    reminder.reminder_field,
+                    reminder.companyId,
+                    reminder.created_by?.id,
+                );
+                if (pending.length === 0) {
+                    throw new NotFoundException(
+                        `No ${ReminderService.APPROVAL_STAGE_CONFIG[reminder.reminder_field].label.toLowerCase()} calibration records found for test`,
+                    );
+                }
+                targetCalibrationId = pending[0].id;
+            }
+
+            const dispatched = await this.dispatchApprovalWorkflowReminder(reminder, targetCalibrationId);
+            if (!dispatched.sent) {
+                if (dispatched.recipients.length === 0) {
+                    throw new NotFoundException(`No recipients configured for role "${reminder.recipient_role}"`);
+                }
+                throw new NotFoundException(
+                    `No ${dispatched.stageLabel.toLowerCase()} calibration records found for test`,
+                );
+            }
+
+            return {
+                message: `${isBulk ? 'Bulk' : 'Single'} ${dispatched.stageLabel} reminder executed successfully`,
+                mode: isBulk ? 'bulk' : 'single',
+                reminderField: reminder.reminder_field,
+                count: dispatched.recordCount,
+                recipients: dispatched.recipients,
+            };
+        }
+
         let targetInstrumentId = instrumentId || 'ALL';
 
         if (!isBulk && !instrumentId) {

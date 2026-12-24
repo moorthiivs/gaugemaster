@@ -18,7 +18,7 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Card } from "@/components/ui/card";
-import { Trash2, Mail, Layers, CheckCircle2, Columns } from "lucide-react";
+import { Trash2, Mail, Layers, CheckCircle2, Columns, ChevronDown, ChevronRight } from "lucide-react";
 import { useEffect, useState } from "react";
 import httpClient from "@/lib/httpClient";
 import { useAuth } from "@/lib/auth";
@@ -41,6 +41,45 @@ export const MASTER_COLUMNS_OPTIONS = [
 ];
 
 export const DEFAULT_BULK_COLUMNS = ["sino", "name", "id_code", "location", "due_date"];
+
+const REMINDER_FIELD_OPTIONS = [
+    { value: "due_date", label: "Due Date" },
+    { value: "calibration_date", label: "Calibration Date" },
+    { value: "review_pending", label: "Review Pending" },
+    { value: "approval_pending", label: "Approval Pending" },
+] as const;
+
+const isApprovalWorkflowField = (field?: string) =>
+    field === "review_pending" || field === "approval_pending";
+
+const DEFAULT_TEMPLATES: Record<string, string> = {
+    default:
+        "Hi\n\nThe device {{device_name}} with serial number {{serial_number}} is due for calibration on {{calibration_date}}. Please do the needful.",
+    review_pending:
+        "Hi,\nPlease find the list of calibration records pending review.",
+    approval_pending:
+        "Hi,\nPlease find the list of calibration records reviewed and pending approval.",
+};
+
+const applyReminderFieldChange = <T extends Record<string, any>>(item: T, nextField: string): T => {
+    const next = { ...item, reminder_field: nextField };
+    const nextIsWorkflow = isApprovalWorkflowField(nextField);
+    const prevIsWorkflow = isApprovalWorkflowField(item.reminder_field);
+
+    if (nextIsWorkflow && !prevIsWorkflow) {
+        next.email_mode = "bulk";
+    }
+
+    const currentTrimmed = (item.mail_template || "").trim();
+    const isBuiltInDefault =
+        !currentTrimmed ||
+        Object.values(DEFAULT_TEMPLATES).some((tpl) => tpl.trim() === currentTrimmed);
+    if (isBuiltInDefault) {
+        next.mail_template = nextIsWorkflow ? DEFAULT_TEMPLATES[nextField] : DEFAULT_TEMPLATES.default;
+    }
+
+    return next;
+};
 
 interface FrequencyDialogProps {
     open: boolean;
@@ -81,6 +120,8 @@ export default function FrequencyDialog({
     const [isDeleting, setisDeleting] = useState(false);
 
     const [isloading, setisloading] = useState(false);
+    const [expandedExisting, setExpandedExisting] = useState<Record<string, boolean>>({});
+    const [expandedNew, setExpandedNew] = useState<Record<number, boolean>>({ 0: true });
 
     const [forms, setForms] = useState<FrequencyForm[]>([
         {
@@ -132,8 +173,15 @@ export default function FrequencyDialog({
                 bulk_columns: Array.isArray(item.bulk_columns) && item.bulk_columns.length > 0 ? item.bulk_columns : DEFAULT_BULK_COLUMNS,
             }));
             setData(fetchedData);
+            // Auto-expand when there is only 1 frequency; keep multi-frequency lists cleanly collapsed
+            if (fetchedData.length === 1 && fetchedData[0]?.id) {
+                setExpandedExisting({ [fetchedData[0].id]: true });
+            } else {
+                setExpandedExisting({});
+            }
             if (fetchedData.length > 0) {
                 setForms([]);
+                setExpandedNew({});
             }
         } catch (error) {
             console.log(error);
@@ -147,72 +195,100 @@ export default function FrequencyDialog({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    // ---------- Column toggles for existing templates ----------
-    const toggleExistingBulkColumn = (idx: number, colKey: string) => {
-        const updated = [...data];
-        const currentCols: string[] = Array.isArray(updated[idx].bulk_columns) && updated[idx].bulk_columns.length > 0
-            ? [...updated[idx].bulk_columns]
-            : [...DEFAULT_BULK_COLUMNS];
+    const toggleExistingExpand = (id: string) => {
+        setExpandedExisting((prev) => ({ ...prev, [id]: !prev[id] }));
+    };
+
+    const toggleNewExpand = (idx: number) => {
+        setExpandedNew((prev) => ({ ...prev, [idx]: prev[idx] === false }));
+    };
+
+    const setAllExistingExpanded = (expanded: boolean) => {
+        const next: Record<string, boolean> = {};
+        data.forEach((item) => {
+            if (item?.id) next[item.id] = expanded;
+        });
+        setExpandedExisting(next);
+    };
+
+    const adjustMailCountOnList = <T extends Record<string, any>>(
+        list: T[],
+        idx: number,
+        rawCount: number,
+    ): T[] => {
+        const count = Math.max(1, rawCount || 1);
+        const updated = [...list];
+        const existingTimes = Array.isArray(updated[idx].mail_times)
+            ? [...updated[idx].mail_times]
+            : [...ensureMailTimes(updated[idx])];
+        while (existingTimes.length < count) {
+            existingTimes.push({ time: "" });
+        }
+        updated[idx] = {
+            ...updated[idx],
+            no_of_mails: count,
+            mail_times: existingTimes.slice(0, count),
+        };
+        return updated;
+    };
+
+    const updateMailTimeOnList = <T extends Record<string, any>>(
+        list: T[],
+        idx: number,
+        mailIndex: number,
+        value: string,
+    ): T[] => {
+        const updated = [...list];
+        const nextTimes = Array.isArray(updated[idx].mail_times)
+            ? [...updated[idx].mail_times]
+            : [...ensureMailTimes(updated[idx])];
+        nextTimes[mailIndex] = { ...(nextTimes[mailIndex] || {}), time: value };
+        updated[idx] = { ...updated[idx], mail_times: nextTimes };
+        return updated;
+    };
+
+    const toggleBulkColumnOnList = <T extends Record<string, any>>(
+        list: T[],
+        idx: number,
+        colKey: string,
+    ): T[] | null => {
+        const updated = [...list];
+        const currentCols: string[] =
+            Array.isArray(updated[idx].bulk_columns) && updated[idx].bulk_columns.length > 0
+                ? [...updated[idx].bulk_columns]
+                : [...DEFAULT_BULK_COLUMNS];
 
         if (currentCols.includes(colKey)) {
-            if (currentCols.length > 1) {
-                updated[idx].bulk_columns = currentCols.filter(c => c !== colKey);
-            } else {
+            if (currentCols.length <= 1) {
                 toast.error("At least one column must be selected");
-                return;
+                return null;
             }
+            updated[idx] = { ...updated[idx], bulk_columns: currentCols.filter((c) => c !== colKey) };
         } else {
-            updated[idx].bulk_columns = [...currentCols, colKey];
+            updated[idx] = { ...updated[idx], bulk_columns: [...currentCols, colKey] };
         }
-        setData(updated);
+        return updated;
     };
 
-    const setExistingBulkPreset = (idx: number, preset: 'standard' | 'compact' | 'full') => {
-        const updated = [...data];
-        if (preset === 'compact') {
-            updated[idx].bulk_columns = ["sino", "name", "id_code", "due_date"];
-        } else if (preset === 'full') {
-            updated[idx].bulk_columns = ["sino", "name", "id_code", "location", "module", "due_date", "last_calibration_date", "frequency", "make", "range", "item_status"];
-        } else {
-            updated[idx].bulk_columns = ["sino", "name", "id_code", "location", "due_date"];
-        }
-        setData(updated);
-    };
-
-    // ---------- Column toggles for new form templates ----------
-    const toggleFormBulkColumn = (formIdx: number, colKey: string) => {
-        const updated = [...forms];
-        const currentCols: string[] = Array.isArray(updated[formIdx].bulk_columns) && updated[formIdx].bulk_columns.length > 0
-            ? [...updated[formIdx].bulk_columns]
-            : [...DEFAULT_BULK_COLUMNS];
-
-        if (currentCols.includes(colKey)) {
-            if (currentCols.length > 1) {
-                updated[formIdx].bulk_columns = currentCols.filter(c => c !== colKey);
-            } else {
-                toast.error("At least one column must be selected");
-                return;
-            }
-        } else {
-            updated[formIdx].bulk_columns = [...currentCols, colKey];
-        }
-        setForms(updated);
-    };
-
-    const setFormBulkPreset = (formIdx: number, preset: 'standard' | 'compact' | 'full') => {
-        const updated = [...forms];
-        if (preset === 'compact') {
-            updated[formIdx].bulk_columns = ["sino", "name", "id_code", "due_date"];
-        } else if (preset === 'full') {
-            updated[formIdx].bulk_columns = ["sino", "name", "id_code", "location", "module", "due_date", "last_calibration_date", "frequency", "make", "range", "item_status"];
-        } else {
-            updated[formIdx].bulk_columns = ["sino", "name", "id_code", "location", "due_date"];
-        }
-        setForms(updated);
+    const setBulkPresetOnList = <T extends Record<string, any>>(
+        list: T[],
+        idx: number,
+        preset: 'standard' | 'compact' | 'full',
+    ): T[] => {
+        const updated = [...list];
+        const cols =
+            preset === 'compact'
+                ? ["sino", "name", "id_code", "due_date"]
+                : preset === 'full'
+                  ? ["sino", "name", "id_code", "location", "module", "due_date", "last_calibration_date", "frequency", "make", "range", "item_status"]
+                  : ["sino", "name", "id_code", "location", "due_date"];
+        updated[idx] = { ...updated[idx], bulk_columns: cols };
+        return updated;
     };
 
     // ---------- new-template helpers ----------
     const addTemplate = () => {
+        const nextIdx = forms.length;
         setForms([
             ...forms,
             {
@@ -229,63 +305,21 @@ export default function FrequencyDialog({
                     "Hi\n\nThe device {{device_name}} with serial number {{serial_number}} is due for calibration on {{calibration_date}}. Please do the needful.",
             },
         ]);
-    };
-
-    const updateForm = (idx: number, key: string, value: any) => {
-        const updated = [...forms];
-        (updated[idx] as any)[key] = value;
-        setForms(updated);
-    };
-
-    const updateMailTime = (idx: number, mailIndex: number, key: string, value: any) => {
-        const updated = [...forms];
-        updated[idx].mail_times[mailIndex][key] = value;
-        setForms(updated);
-    };
-
-    const updateMailCountForNew = (idx: number, count: number) => {
-        const updated = [...forms];
-        const oldTimes = updated[idx].mail_times;
-        if (count > oldTimes.length) {
-            for (let i = oldTimes.length; i < count; i++) oldTimes.push({ time: "" });
-        } else if (count < oldTimes.length) {
-            updated[idx].mail_times = oldTimes.slice(0, count);
-        }
-        updated[idx].no_of_mails = count;
-        setForms(updated);
-    };
-
-    // ---------- EXISTING item: adjust mail_times when user changes no_of_mails ----------
-    const adjustExistingMailCount = (idx: number, count: number) => {
-        const updated = [...data];
-        // ensure mail_times array exists and is an array
-        if (!Array.isArray(updated[idx].mail_times)) {
-            updated[idx].mail_times = ensureMailTimes(updated[idx]);
-        }
-        const oldTimes = updated[idx].mail_times as MailTimeItem[];
-
-        if (count > oldTimes.length) {
-            for (let i = oldTimes.length; i < count; i++) {
-                oldTimes.push({ time: "" });
-            }
-        } else if (count < oldTimes.length) {
-            updated[idx].mail_times = oldTimes.slice(0, count);
-        }
-
-        updated[idx].no_of_mails = count;
-        setData(updated);
-    };
-
-    const updateExistingMailTime = (idx: number, mailIndex: number, value: string) => {
-        const updated = [...data];
-        if (!Array.isArray(updated[idx].mail_times)) updated[idx].mail_times = ensureMailTimes(updated[idx]);
-        updated[idx].mail_times[mailIndex].time = value;
-        setData(updated);
+        setExpandedNew((prev) => ({ ...prev, [nextIdx]: true }));
     };
 
     // ---------- template delete (new form) ----------
     const deletetemplate = (index: number) => {
         setForms(forms.filter((_, idx) => idx !== index));
+        setExpandedNew((prev) => {
+            const remapped: Record<number, boolean> = {};
+            Object.entries(prev).forEach(([k, val]) => {
+                const n = Number(k);
+                if (n < index) remapped[n] = val;
+                else if (n > index) remapped[n - 1] = val;
+            });
+            return remapped;
+        });
     };
 
     // ---------- delete frequency (existing) ----------
@@ -364,22 +398,327 @@ export default function FrequencyDialog({
         }
     };
 
+    const renderSummaryBadges = (item: any) => {
+        const fieldOpt = REMINDER_FIELD_OPTIONS.find((f) => f.value === item.reminder_field);
+        const fieldLabel = fieldOpt?.label || item.reminder_field || "Due Date";
+        const isBulk = item.email_mode === "bulk";
+        const priority = (item.priority || "normal").toLowerCase();
+        const times = (Array.isArray(item.mail_times) ? item.mail_times : ensureMailTimes(item))
+            .map((m: any) => m?.time)
+            .filter(Boolean)
+            .join(", ");
+
+        const priorityStyle =
+            priority === "high"
+                ? "bg-red-100 text-red-700 border-red-200"
+                : priority === "low"
+                  ? "bg-slate-100 text-slate-600 border-slate-200"
+                  : "bg-blue-100 text-blue-700 border-blue-200";
+
+        return (
+            <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                    {fieldLabel}
+                </span>
+                <span
+                    className={`text-[11px] font-medium px-2 py-0.5 rounded-full border ${
+                        isBulk
+                            ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                            : "bg-indigo-50 text-indigo-700 border-indigo-200"
+                    }`}
+                >
+                    {isBulk ? "Bulk" : "Single"}
+                </span>
+                <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-white text-slate-700 border border-slate-200">
+                    {isApprovalWorkflowField(item.reminder_field)
+                        ? `Daily${times ? ` · ${times}` : ""}`
+                        : `${item.when || "before"} ${item.reminder_start ?? 0} ${item.reminder_start_unit || "Days"}${times ? ` · ${times}` : ""}`}
+                </span>
+                <span className={`text-[11px] font-semibold uppercase px-2 py-0.5 rounded-full border ${priorityStyle}`}>
+                    {priority}
+                </span>
+            </div>
+        );
+    };
+
+    const renderFrequencyFields = (
+        item: any,
+        handlers: {
+            onMailCountChange: (count: number) => void;
+            onUpdateKey: (key: string, value: any) => void;
+            onReminderFieldChange: (nextField: string) => void;
+            onMailTimeChange: (mailIdx: number, value: string) => void;
+            onToggleBulkColumn: (colKey: string) => void;
+            onSetBulkPreset: (preset: 'standard' | 'compact' | 'full') => void;
+        },
+    ) => {
+        const mailTimes = Array.isArray(item.mail_times) ? item.mail_times : ensureMailTimes(item);
+        const isWorkflow = isApprovalWorkflowField(item.reminder_field);
+        const isBulk = item.email_mode === 'bulk';
+        const isSingle = !isBulk;
+
+        return (
+            <div className="space-y-4">
+                {/* Section 1: Schedule, Field & Priority */}
+                <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/50">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-6 gap-3.5">
+                        <div>
+                            <label className="text-xs font-semibold text-slate-700 mb-1 block">No. of Mails</label>
+                            <Input
+                                type="number"
+                                min={1}
+                                value={item.no_of_mails}
+                                onChange={(e) => handlers.onMailCountChange(parseInt(e.target.value) || 1)}
+                            />
+                        </div>
+
+                        {!isWorkflow ? (
+                            <>
+                                <div>
+                                    <label className="text-xs font-semibold text-slate-700 mb-1 block">Email When</label>
+                                    <Select value={item.when} onValueChange={(v) => handlers.onUpdateKey("when", v)}>
+                                        <SelectTrigger>
+                                            <SelectValue />
+                                        </SelectTrigger>
+                                        <SelectContent>
+                                            <SelectItem value="before">Before</SelectItem>
+                                            <SelectItem value="after">After</SelectItem>
+                                        </SelectContent>
+                                    </Select>
+                                </div>
+
+                                <div>
+                                    <label className="text-xs font-semibold text-slate-700 mb-1 block">Reminder Start</label>
+                                    <Input
+                                        type="number"
+                                        value={item.reminder_start}
+                                        onChange={(e) => handlers.onUpdateKey("reminder_start", parseInt(e.target.value) || 0)}
+                                    />
+                                </div>
+
+                                <div>
+                                    <label className="text-xs font-semibold text-slate-700 mb-1 block">Unit</label>
+                                    <Select value={item.reminder_start_unit} onValueChange={(v) => handlers.onUpdateKey("reminder_start_unit", v)}>
+                                        <SelectTrigger>
+                                            <SelectValue />
+                                        </SelectTrigger>
+                                        <SelectContent>
+                                            <SelectItem value="Days">Days</SelectItem>
+                                            <SelectItem value="Week">Week</SelectItem>
+                                            <SelectItem value="Month">Month</SelectItem>
+                                        </SelectContent>
+                                    </Select>
+                                </div>
+                            </>
+                        ) : (
+                            <div className="sm:col-span-2 md:col-span-3 flex items-end">
+                                <div className="w-full rounded-md border border-blue-200 bg-blue-50/80 px-3 py-2 text-xs text-blue-800">
+                                    Runs daily at Mail Time(s) when pending calibrations exist.
+                                </div>
+                            </div>
+                        )}
+
+                        <div>
+                            <label className="text-xs font-semibold text-slate-700 mb-1 block">Reminder Field</label>
+                            <Select value={item.reminder_field} onValueChange={handlers.onReminderFieldChange}>
+                                <SelectTrigger>
+                                    <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    {REMINDER_FIELD_OPTIONS.map((opt) => (
+                                        <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
+                                    ))}
+                                </SelectContent>
+                            </Select>
+                        </div>
+
+                        <div>
+                            <label className="text-xs font-semibold text-slate-700 mb-1 block">Priority</label>
+                            <Select value={item.priority} onValueChange={(v) => handlers.onUpdateKey("priority", v)}>
+                                <SelectTrigger>
+                                    <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    <SelectItem value="normal">Normal</SelectItem>
+                                    <SelectItem value="high">High</SelectItem>
+                                    <SelectItem value="low">Low</SelectItem>
+                                </SelectContent>
+                            </Select>
+                        </div>
+                    </div>
+                </div>
+
+                {/* Section 2: Email Mode & Bulk Columns */}
+                <div className="p-3.5 rounded-lg border border-slate-200 bg-white">
+                    <label className="text-xs font-semibold text-slate-700 mb-2 block">Email Mode</label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <button
+                            type="button"
+                            onClick={() => handlers.onUpdateKey("email_mode", "single")}
+                            className={`relative flex items-start gap-3 p-3 rounded-xl border-2 text-left transition-all duration-200 cursor-pointer ${
+                                isSingle
+                                    ? 'border-indigo-500 bg-indigo-50 shadow-sm'
+                                    : 'border-gray-200 bg-white hover:border-gray-300 hover:bg-gray-50'
+                            }`}
+                        >
+                            <span className={`mt-0.5 p-1.5 rounded-lg ${
+                                isSingle ? 'bg-indigo-100 text-indigo-600' : 'bg-gray-100 text-gray-400'
+                            }`}>
+                                <Mail className="h-4 w-4" />
+                            </span>
+                            <span className="flex-1 min-w-0">
+                                <span className={`block text-xs font-semibold ${
+                                    isSingle ? 'text-indigo-700' : 'text-gray-700'
+                                }`}>Single</span>
+                                <span className="block text-[11px] text-gray-500 mt-0.5 leading-tight">
+                                    {isWorkflow ? 'One email per calibration record' : 'One email per instrument'}
+                                </span>
+                            </span>
+                            {isSingle && (
+                                <CheckCircle2 className="h-4 w-4 text-indigo-500 absolute top-2 right-2 flex-shrink-0" />
+                            )}
+                        </button>
+
+                        <button
+                            type="button"
+                            onClick={() => handlers.onUpdateKey("email_mode", "bulk")}
+                            className={`relative flex items-start gap-3 p-3 rounded-xl border-2 text-left transition-all duration-200 cursor-pointer ${
+                                isBulk
+                                    ? 'border-emerald-500 bg-emerald-50 shadow-sm'
+                                    : 'border-gray-200 bg-white hover:border-gray-300 hover:bg-gray-50'
+                            }`}
+                        >
+                            <span className={`mt-0.5 p-1.5 rounded-lg ${
+                                isBulk ? 'bg-emerald-100 text-emerald-600' : 'bg-gray-100 text-gray-400'
+                            }`}>
+                                <Layers className="h-4 w-4" />
+                            </span>
+                            <span className="flex-1 min-w-0">
+                                <span className={`block text-xs font-semibold ${
+                                    isBulk ? 'text-emerald-700' : 'text-gray-700'
+                                }`}>Bulk</span>
+                                <span className="block text-[11px] text-gray-500 mt-0.5 leading-tight">
+                                    {isWorkflow ? 'All pending records in one email' : 'All instruments in one email'}
+                                </span>
+                            </span>
+                            {isBulk && (
+                                <CheckCircle2 className="h-4 w-4 text-emerald-500 absolute top-2 right-2 flex-shrink-0" />
+                            )}
+                        </button>
+                    </div>
+
+                    {isBulk && isWorkflow && (
+                        <div className="mt-3 p-3 bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/40 rounded-xl text-xs text-emerald-900 dark:text-emerald-200">
+                            Included table columns: <b>Certificate No, Instrument, ID Code / Serial No, Calibrated By, Cal. Date{item.reminder_field === 'approval_pending' ? ', Reviewed By' : ''}, Verdict, Approval Status</b>.
+                        </div>
+                    )}
+                    {isBulk && !isWorkflow && (
+                        <div className="mt-3 p-3.5 bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/40 rounded-xl space-y-2.5 animate-in fade-in">
+                            <div className="flex items-center justify-between flex-wrap gap-2">
+                                <div className="flex items-center gap-2">
+                                    <Columns className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                                    <span className="text-xs font-bold text-emerald-900 dark:text-emerald-200">
+                                        Bulk Email Table Columns ({((item.bulk_columns || DEFAULT_BULK_COLUMNS) as string[]).length} selected)
+                                    </span>
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                    {(['compact', 'standard', 'full'] as const).map((preset) => (
+                                        <button
+                                            key={preset}
+                                            type="button"
+                                            onClick={() => handlers.onSetBulkPreset(preset)}
+                                            className="text-[10px] font-semibold px-2 py-0.5 rounded bg-white dark:bg-emerald-900 border border-emerald-300 text-emerald-700 dark:text-emerald-200 hover:bg-emerald-100 cursor-pointer capitalize"
+                                        >
+                                            {preset === 'full' ? 'Full Details' : preset}
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+
+                            <div className="flex flex-wrap gap-1.5 pt-1">
+                                {MASTER_COLUMNS_OPTIONS.map((col) => {
+                                    const isSelected = (item.bulk_columns || DEFAULT_BULK_COLUMNS).includes(col.key);
+                                    return (
+                                        <button
+                                            key={col.key}
+                                            type="button"
+                                            onClick={() => handlers.onToggleBulkColumn(col.key)}
+                                            className={`text-xs px-2.5 py-1 rounded-lg border transition-all flex items-center gap-1.5 cursor-pointer font-medium ${
+                                                isSelected
+                                                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs font-semibold'
+                                                    : 'bg-white dark:bg-card text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:border-emerald-300'
+                                            }`}
+                                        >
+                                            {isSelected && <CheckCircle2 className="w-3 h-3 text-white" />}
+                                            {col.label}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    )}
+                </div>
+
+                {/* Section 3: Mail Times */}
+                <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/50 space-y-2">
+                    <label className="text-xs font-semibold text-slate-700 block">Mail Times</label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
+                        {mailTimes.map((m: any, mIdx: number) => (
+                            <div key={mIdx} className="p-2.5 bg-white border border-slate-200 rounded-md">
+                                <label className="text-[11px] font-medium text-slate-500 block mb-1">Mail {mIdx + 1} Time</label>
+                                <Input
+                                    type="time"
+                                    value={m?.time || ""}
+                                    onChange={(e) => handlers.onMailTimeChange(mIdx, e.target.value)}
+                                    onClick={(e) => {
+                                        try {
+                                            if ("showPicker" in HTMLInputElement.prototype) {
+                                                (e.target as HTMLInputElement).showPicker();
+                                            }
+                                        } catch { }
+                                    }}
+                                />
+                            </div>
+                        ))}
+                    </div>
+                </div>
+
+                {/* Section 4: Mail Template */}
+                <div className="p-3.5 rounded-lg border border-amber-200 bg-amber-50/60">
+                    <h3 className="font-semibold text-xs text-amber-900 mb-2">Mail Template</h3>
+                    <Textarea
+                        rows={4}
+                        className="bg-white"
+                        value={item.mail_template}
+                        onChange={(e) => handlers.onUpdateKey("mail_template", e.target.value)}
+                    />
+                </div>
+            </div>
+        );
+    };
+
     return (
         <Dialog open={open} onOpenChange={onClose} >
-            <DialogContent className={`max-w-7xl max-h-[90vh] overflow-y-auto ${isSaving ? "opacity-95" : "opacity-100"}`}>
-                <DialogHeader>
-                    <DialogTitle className="text-xl font-semibold">Reminder Frequency Settings</DialogTitle>
+            <DialogContent className={`max-w-6xl w-[95vw] h-[88vh] max-h-[88vh] !flex !flex-col p-0 gap-0 overflow-hidden ${isSaving ? "opacity-95" : "opacity-100"}`}>
+                {/* FIXED HEADER */}
+                <DialogHeader className="px-6 py-4 pr-12 border-b border-slate-200 bg-white shrink-0">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                        <DialogTitle className="text-xl font-semibold text-slate-900">Reminder Frequency Settings</DialogTitle>
+                        <span className="text-xs font-medium px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
+                            {recipient_role}
+                        </span>
+                    </div>
                 </DialogHeader>
 
-
-                {isloading ? (
-                    <>
-                        {/* LOADING SKELETON - Existing Templates */}
-                        <div className="mt-6 animate-pulse space-y-4">
+                {/* SCROLLABLE BODY */}
+                <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5 bg-slate-50/70 space-y-6">
+                    {isloading ? (
+                        /* LOADING SKELETON - Existing Templates */
+                        <div className="animate-pulse space-y-4">
                             <div className="h-5 bg-gray-300 rounded w-48" />
 
                             {[1, 2].map((i) => (
-                                <Card key={i} className="p-4 border space-y-4">
+                                <Card key={i} className="p-4 border-2 border-slate-200 rounded-xl bg-white space-y-4">
                                     <div className="h-4 bg-gray-300 rounded w-40" />
 
                                     <div className="grid grid-cols-6 gap-4">
@@ -391,7 +730,6 @@ export default function FrequencyDialog({
                                         ))}
                                     </div>
 
-                                    {/* Mail Times */}
                                     <div className="space-y-2">
                                         <div className="h-3 bg-gray-300 rounded w-32" />
                                         {Array.from({ length: 2 }).map((_, idx) => (
@@ -399,596 +737,224 @@ export default function FrequencyDialog({
                                         ))}
                                     </div>
 
-                                    {/* Template */}
-                                    <div className="h-24 bg-gray-200 rounded" />
-
-                                    <div className="flex justify-end gap-3">
-                                        <div className="h-10 w-24 bg-gray-300 rounded" />
-                                        <div className="h-10 w-24 bg-gray-300 rounded" />
-                                    </div>
-                                </Card>
-                            ))}
-                        </div>
-
-                        {/* NEW TEMPLATE SKELETON */}
-                        <div className="space-y-6 mt-6 animate-pulse">
-                            {[1].map((i) => (
-                                <Card key={i} className="p-4 border space-y-4">
-                                    <div className="h-4 bg-gray-300 w-40 rounded" />
-
-                                    <div className="grid grid-cols-6 gap-4">
-                                        {Array.from({ length: 6 }).map((_, idx) => (
-                                            <div key={idx} className="space-y-2">
-                                                <div className="h-3 bg-gray-300 rounded w-20" />
-                                                <div className="h-10 bg-gray-200 rounded" />
-                                            </div>
-                                        ))}
-                                    </div>
-
-                                    <div className="space-y-2">
-                                        <div className="h-3 bg-gray-300 rounded w-32" />
-                                        <div className="h-10 bg-gray-200 rounded" />
-                                    </div>
-
                                     <div className="h-24 bg-gray-200 rounded" />
                                 </Card>
                             ))}
                         </div>
-
-                        {/* FOOTER */}
-                        <DialogFooter className="animate-pulse">
-                            <div className="h-10 w-36 bg-gray-300 rounded" />
-                            <div className="h-10 w-32 bg-gray-300 rounded" />
-                        </DialogFooter>
-                    </>
-                ) : (
-                    <>
-                        {/* ========== EXISTING (editable) ========== */}
-                        <div className="mt-6">
-                            <h3 className="font-semibold mb-3">Existing Frequencies (Editable)</h3>
-
-                            {data.length === 0 ? (
-                                <div>
-                                    <p className="text-sm text-muted-foreground">No frequency added yet.</p>
+                    ) : (
+                        <>
+                            {/* ========== EXISTING (editable) ========== */}
+                            <section className="space-y-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex items-center gap-2">
+                                        <h3 className="font-semibold text-base text-slate-900">Existing Frequencies (Editable)</h3>
+                                        <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-slate-200 text-slate-700">
+                                            {data.length}
+                                        </span>
+                                    </div>
+                                    {data.length > 0 && (
+                                        <div className="flex items-center gap-2">
+                                            <Button
+                                                type="button"
+                                                variant="outline"
+                                                size="sm"
+                                                className="h-7 text-xs bg-white"
+                                                onClick={() => setAllExistingExpanded(true)}
+                                            >
+                                                Expand All
+                                            </Button>
+                                            <Button
+                                                type="button"
+                                                variant="outline"
+                                                size="sm"
+                                                className="h-7 text-xs bg-white"
+                                                onClick={() => setAllExistingExpanded(false)}
+                                            >
+                                                Collapse All
+                                            </Button>
+                                        </div>
+                                    )}
                                 </div>
-                            ) : (
-                                <div className="space-y-6">
-                                    {data.map((item, idx) => (
-                                        <Card key={item.id} className="p-4 border">
-                                            <h2 className="font-semibold mb-3">Existing Template #{idx + 1}</h2>
 
-                                            <div className="grid grid-cols-6 gap-4">
-                                                {/* No. of Mails */}
-                                                <div>
-                                                    <label className="text-sm font-medium">No. of Mails</label>
-                                                    <Input
-                                                        type="number"
-                                                        value={item.no_of_mails}
-                                                        min={1}
-                                                        onChange={(e) => {
-                                                            const val = parseInt(e.target.value) || 1;
-                                                            adjustExistingMailCount(idx, val);
-                                                        }}
-                                                    />
-                                                </div>
-
-                                                {/* When */}
-                                                <div>
-                                                    <label className="text-sm font-medium">Email When</label>
-                                                    <Select
-                                                        value={item.when}
-                                                        onValueChange={(v) => {
-                                                            const updated = [...data];
-                                                            updated[idx].when = v;
-                                                            setData(updated);
-                                                        }}
-                                                    >
-                                                        <SelectTrigger>
-                                                            <SelectValue />
-                                                        </SelectTrigger>
-                                                        <SelectContent>
-                                                            <SelectItem value="before">Before</SelectItem>
-                                                            <SelectItem value="after">After</SelectItem>
-                                                        </SelectContent>
-                                                    </Select>
-                                                </div>
-
-                                                {/* Reminder Start */}
-                                                <div>
-                                                    <label className="text-sm font-medium">Reminder Start</label>
-                                                    <Input
-                                                        type="number"
-                                                        value={item.reminder_start}
-                                                        onChange={(e) => {
-                                                            const updated = [...data];
-                                                            updated[idx].reminder_start = parseInt(e.target.value) || 0;
-                                                            setData(updated);
-                                                        }}
-                                                    />
-                                                </div>
-
-                                                {/* Unit */}
-                                                <div>
-                                                    <label className="text-sm font-medium">Unit</label>
-                                                    <Select
-                                                        value={item.reminder_start_unit}
-                                                        onValueChange={(v) => {
-                                                            const updated = [...data];
-                                                            updated[idx].reminder_start_unit = v;
-                                                            setData(updated);
-                                                        }}
-                                                    >
-                                                        <SelectTrigger>
-                                                            <SelectValue />
-                                                        </SelectTrigger>
-                                                        <SelectContent>
-                                                            <SelectItem value="Days">Days</SelectItem>
-                                                            <SelectItem value="Week">Week</SelectItem>
-                                                            <SelectItem value="Month">Month</SelectItem>
-                                                        </SelectContent>
-                                                    </Select>
-                                                </div>
-
-                                                {/* Reminder Field */}
-                                                <div>
-                                                    <label className="text-sm font-medium">Reminder Field</label>
-                                                    <Select
-                                                        value={item.reminder_field}
-                                                        onValueChange={(v) => {
-                                                            const updated = [...data];
-                                                            updated[idx].reminder_field = v;
-                                                            setData(updated);
-                                                        }}
-                                                    >
-                                                        <SelectTrigger>
-                                                            <SelectValue />
-                                                        </SelectTrigger>
-                                                        <SelectContent>
-                                                            <SelectItem value="due_date">Due Date</SelectItem>
-                                                            <SelectItem value="calibration_date">Calibration Date</SelectItem>
-                                                        </SelectContent>
-                                                    </Select>
-                                                </div>
-
-                                                {/* Priority */}
-                                                <div>
-                                                    <label className="text-xs">Priority</label>
-                                                    <Select
-                                                        value={item.priority}
-                                                        onValueChange={(v) => {
-                                                            const updated = [...data];
-                                                            updated[idx].priority = v;
-                                                            setData(updated);
-                                                        }}
-                                                    >
-                                                        <SelectTrigger>
-                                                            <SelectValue />
-                                                        </SelectTrigger>
-                                                        <SelectContent>
-                                                            <SelectItem value="normal">Normal</SelectItem>
-                                                            <SelectItem value="high">High</SelectItem>
-                                                            <SelectItem value="low">Low</SelectItem>
-                                                        </SelectContent>
-                                                    </Select>
-                                                </div>
-                                            </div>
-
-                                            {/* Email Mode — card toggle */}
-                                            <div className="mt-3">
-                                                <label className="text-sm font-semibold text-gray-700 mb-2 block">Email Mode</label>
-                                                <div className="grid grid-cols-2 gap-3">
-                                                    {/* Single card */}
+                                {data.length === 0 ? (
+                                    <div className="p-4 rounded-xl border border-dashed border-slate-300 bg-white text-sm text-muted-foreground">
+                                        No frequency added yet.
+                                    </div>
+                                ) : (
+                                    <div className="space-y-3.5">
+                                        {data.map((item, idx) => {
+                                            const isExpanded = !!expandedExisting[item.id];
+                                            return (
+                                                <Card
+                                                    key={item.id}
+                                                    className="rounded-xl border-2 border-slate-200 bg-white shadow-sm overflow-hidden"
+                                                >
+                                                    {/* Accordion Header */}
                                                     <button
                                                         type="button"
-                                                        onClick={() => {
-                                                            const updated = [...data];
-                                                            updated[idx].email_mode = 'single';
-                                                            setData(updated);
-                                                        }}
-                                                        className={`relative flex items-start gap-3 p-3 rounded-xl border-2 text-left transition-all duration-200 cursor-pointer ${
-                                                            (item.email_mode || 'single') === 'single'
-                                                                ? 'border-indigo-500 bg-indigo-50 shadow-sm'
-                                                                : 'border-gray-200 bg-white hover:border-gray-300 hover:bg-gray-50'
-                                                        }`}
+                                                        onClick={() => toggleExistingExpand(item.id)}
+                                                        className="w-full px-4 py-3 bg-slate-50/90 hover:bg-slate-100/90 transition-colors flex flex-wrap items-center justify-between gap-2 text-left cursor-pointer"
                                                     >
-                                                        <span className={`mt-0.5 p-1.5 rounded-lg ${
-                                                            (item.email_mode || 'single') === 'single' ? 'bg-indigo-100 text-indigo-600' : 'bg-gray-100 text-gray-400'
-                                                        }`}>
-                                                            <Mail className="h-4 w-4" />
+                                                        <div className="flex flex-wrap items-center gap-2.5">
+                                                            {isExpanded ? (
+                                                                <ChevronDown className="h-4 w-4 text-slate-600 shrink-0" />
+                                                            ) : (
+                                                                <ChevronRight className="h-4 w-4 text-slate-500 shrink-0" />
+                                                            )}
+                                                            <span className="font-semibold text-sm text-slate-900">
+                                                                Existing Template #{idx + 1}
+                                                            </span>
+                                                            {renderSummaryBadges(item)}
+                                                        </div>
+                                                        <span className="text-xs font-medium text-slate-500">
+                                                            {isExpanded ? "Collapse" : "Expand"}
                                                         </span>
-                                                        <span className="flex-1 min-w-0">
-                                                            <span className={`block text-xs font-semibold ${
-                                                                (item.email_mode || 'single') === 'single' ? 'text-indigo-700' : 'text-gray-700'
-                                                            }`}>Single</span>
-                                                            <span className="block text-[11px] text-gray-500 mt-0.5 leading-tight">One email per instrument</span>
-                                                        </span>
-                                                        {(item.email_mode || 'single') === 'single' && (
-                                                            <CheckCircle2 className="h-4 w-4 text-indigo-500 absolute top-2 right-2 flex-shrink-0" />
-                                                        )}
                                                     </button>
 
-                                                    {/* Bulk card */}
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => {
-                                                            const updated = [...data];
-                                                            updated[idx].email_mode = 'bulk';
-                                                            setData(updated);
-                                                        }}
-                                                        className={`relative flex items-start gap-3 p-3 rounded-xl border-2 text-left transition-all duration-200 cursor-pointer ${
-                                                            item.email_mode === 'bulk'
-                                                                ? 'border-emerald-500 bg-emerald-50 shadow-sm'
-                                                                : 'border-gray-200 bg-white hover:border-gray-300 hover:bg-gray-50'
-                                                        }`}
-                                                    >
-                                                        <span className={`mt-0.5 p-1.5 rounded-lg ${
-                                                            item.email_mode === 'bulk' ? 'bg-emerald-100 text-emerald-600' : 'bg-gray-100 text-gray-400'
-                                                        }`}>
-                                                            <Layers className="h-4 w-4" />
-                                                        </span>
-                                                        <span className="flex-1 min-w-0">
-                                                            <span className={`block text-xs font-semibold ${
-                                                                item.email_mode === 'bulk' ? 'text-emerald-700' : 'text-gray-700'
-                                                            }`}>Bulk</span>
-                                                            <span className="block text-[11px] text-gray-500 mt-0.5 leading-tight">All instruments in one email</span>
-                                                        </span>
-                                                        {item.email_mode === 'bulk' && (
-                                                            <CheckCircle2 className="h-4 w-4 text-emerald-500 absolute top-2 right-2 flex-shrink-0" />
-                                                        )}
-                                                    </button>
-                                                </div>
+                                                    {/* Expanded Content */}
+                                                    {isExpanded && (
+                                                        <div className="p-4 border-t border-slate-200 bg-white space-y-4">
+                                                            {renderFrequencyFields(item, {
+                                                                onMailCountChange: (count) => setData(adjustMailCountOnList(data, idx, count)),
+                                                                onUpdateKey: (key, value) => {
+                                                                    const updated = [...data];
+                                                                    updated[idx] = { ...updated[idx], [key]: value };
+                                                                    setData(updated);
+                                                                },
+                                                                onReminderFieldChange: (nextField) => {
+                                                                    const updated = [...data];
+                                                                    updated[idx] = applyReminderFieldChange(updated[idx], nextField);
+                                                                    setData(updated);
+                                                                },
+                                                                onMailTimeChange: (mIdx, value) =>
+                                                                    setData(updateMailTimeOnList(data, idx, mIdx, value)),
+                                                                onToggleBulkColumn: (colKey) => {
+                                                                    const next = toggleBulkColumnOnList(data, idx, colKey);
+                                                                    if (next) setData(next);
+                                                                },
+                                                                onSetBulkPreset: (preset) => setData(setBulkPresetOnList(data, idx, preset)),
+                                                            })}
 
-                                                {/* Bulk Columns Customizer (Existing) */}
-                                                {item.email_mode === 'bulk' && (
-                                                    <div className="mt-3 p-3.5 bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/40 rounded-xl space-y-2.5 animate-in fade-in">
-                                                        <div className="flex items-center justify-between">
-                                                            <div className="flex items-center gap-2">
-                                                                <Columns className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                                                                <span className="text-xs font-bold text-emerald-900 dark:text-emerald-200">
-                                                                    Bulk Email Table Columns ({((item.bulk_columns || DEFAULT_BULK_COLUMNS) as string[]).length} selected)
-                                                                </span>
-                                                            </div>
-                                                            <div className="flex items-center gap-1.5">
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => setExistingBulkPreset(idx, 'compact')}
-                                                                    className="text-[10px] font-semibold px-2 py-0.5 rounded bg-white dark:bg-emerald-900 border border-emerald-300 text-emerald-700 dark:text-emerald-200 hover:bg-emerald-100 cursor-pointer"
-                                                                >
-                                                                    Compact
-                                                                </button>
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => setExistingBulkPreset(idx, 'standard')}
-                                                                    className="text-[10px] font-semibold px-2 py-0.5 rounded bg-white dark:bg-emerald-900 border border-emerald-300 text-emerald-700 dark:text-emerald-200 hover:bg-emerald-100 cursor-pointer"
-                                                                >
-                                                                    Standard
-                                                                </button>
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => setExistingBulkPreset(idx, 'full')}
-                                                                    className="text-[10px] font-semibold px-2 py-0.5 rounded bg-white dark:bg-emerald-900 border border-emerald-300 text-emerald-700 dark:text-emerald-200 hover:bg-emerald-100 cursor-pointer"
-                                                                >
-                                                                    Full Details
-                                                                </button>
+                                                            {/* DELETE & UPDATE */}
+                                                            <div className="pt-2 border-t border-slate-100 flex justify-end gap-2.5">
+                                                                <Button variant="destructive" onClick={() => deleteFrequency(item.id)} disabled={isDeleting}>
+                                                                    {isDeleting ? "Deleting..." : "Delete"}
+                                                                </Button>
+                                                                <Button variant="success" onClick={() => updateFrequency(item)} disabled={isUpdateing}>
+                                                                    {isUpdateing ? "Updating..." : "Update"}
+                                                                </Button>
                                                             </div>
                                                         </div>
+                                                    )}
+                                                </Card>
+                                            );
+                                        })}
+                                    </div>
+                                )}
+                            </section>
 
-                                                        <div className="flex flex-wrap gap-1.5 pt-1">
-                                                            {MASTER_COLUMNS_OPTIONS.map((col) => {
-                                                                const isSelected = (item.bulk_columns || DEFAULT_BULK_COLUMNS).includes(col.key);
-                                                                return (
-                                                                    <button
-                                                                        key={col.key}
-                                                                        type="button"
-                                                                        onClick={() => toggleExistingBulkColumn(idx, col.key)}
-                                                                        className={`text-xs px-2.5 py-1 rounded-lg border transition-all flex items-center gap-1.5 cursor-pointer font-medium ${
-                                                                            isSelected
-                                                                                ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs font-semibold'
-                                                                                : 'bg-white dark:bg-card text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:border-emerald-300'
-                                                                        }`}
-                                                                    >
-                                                                        {isSelected && <CheckCircle2 className="w-3 h-3 text-white" />}
-                                                                        {col.label}
-                                                                    </button>
-                                                                );
+                            {/* ========== NEW TEMPLATES ========== */}
+                            {forms.length > 0 && (
+                                <section className="space-y-3 pt-2 border-t border-slate-200">
+                                    <div className="flex items-center gap-2">
+                                        <h3 className="font-semibold text-base text-slate-900">New Templates</h3>
+                                        <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700">
+                                            {forms.length}
+                                        </span>
+                                    </div>
+
+                                    <div className="space-y-3.5">
+                                        {forms.map((form, idx) => {
+                                            const isExpanded = expandedNew[idx] !== false;
+                                            return (
+                                                <Card
+                                                    key={idx}
+                                                    className="rounded-xl border-2 border-indigo-200 bg-white shadow-sm overflow-hidden"
+                                                >
+                                                    <div
+                                                        onClick={() => toggleNewExpand(idx)}
+                                                        className="w-full px-4 py-3 bg-indigo-50/70 hover:bg-indigo-100/70 transition-colors flex flex-wrap items-center justify-between gap-2 cursor-pointer select-none"
+                                                    >
+                                                        <div className="flex flex-wrap items-center gap-2.5">
+                                                            {isExpanded ? (
+                                                                <ChevronDown className="h-4 w-4 text-indigo-600 shrink-0" />
+                                                            ) : (
+                                                                <ChevronRight className="h-4 w-4 text-indigo-500 shrink-0" />
+                                                            )}
+                                                            <span className="font-semibold text-sm text-indigo-950">
+                                                                New Template #{idx + 1}
+                                                            </span>
+                                                            {renderSummaryBadges(form)}
+                                                        </div>
+                                                        <div className="flex items-center gap-2">
+                                                            <span className="text-xs font-medium text-indigo-600">
+                                                                {isExpanded ? "Collapse" : "Expand"}
+                                                            </span>
+                                                            <Button
+                                                                type="button"
+                                                                variant="destructive"
+                                                                size="icon"
+                                                                className="h-7 w-7"
+                                                                onClick={(e) => {
+                                                                    e.stopPropagation();
+                                                                    deletetemplate(idx);
+                                                                }}
+                                                            >
+                                                                <Trash2 className="h-3.5 w-3.5" />
+                                                            </Button>
+                                                        </div>
+                                                    </div>
+
+                                                    {isExpanded && (
+                                                        <div className="p-4 border-t border-indigo-100 bg-white">
+                                                            {renderFrequencyFields(form, {
+                                                                onMailCountChange: (count) => setForms(adjustMailCountOnList(forms, idx, count)),
+                                                                onUpdateKey: (key, value) => {
+                                                                    const updated = [...forms];
+                                                                    updated[idx] = { ...updated[idx], [key]: value };
+                                                                    setForms(updated);
+                                                                },
+                                                                onReminderFieldChange: (nextField) => {
+                                                                    const updated = [...forms];
+                                                                    updated[idx] = applyReminderFieldChange(updated[idx], nextField);
+                                                                    setForms(updated);
+                                                                },
+                                                                onMailTimeChange: (mIdx, value) =>
+                                                                    setForms(updateMailTimeOnList(forms, idx, mIdx, value)),
+                                                                onToggleBulkColumn: (colKey) => {
+                                                                    const next = toggleBulkColumnOnList(forms, idx, colKey);
+                                                                    if (next) setForms(next);
+                                                                },
+                                                                onSetBulkPreset: (preset) => setForms(setBulkPresetOnList(forms, idx, preset)),
                                                             })}
                                                         </div>
-                                                    </div>
-                                                )}
-                                            </div>
-
-                                            {/* MAIL TIMES */}
-                                            <div className="mt-4 space-y-2">
-                                                <label className="text-sm font-medium">Mail Times</label>
-
-                                                {(Array.isArray(item.mail_times) ? item.mail_times : ensureMailTimes(item)).map((m: any, mIdx: number) => (
-                                                    <div key={mIdx} className="flex items-center gap-3 p-3 bg-gray-100 rounded-md">
-                                                        <div className="flex-1">
-                                                            <label className="text-xs">Mail {mIdx + 1} Time</label>
-                                                            <Input
-                                                                type="time"
-                                                                value={m?.time || ""}
-                                                                onChange={(e) => updateExistingMailTime(idx, mIdx, e.target.value)}
-                                                                onClick={(e) => {
-                                                                    try {
-                                                                        if ("showPicker" in HTMLInputElement.prototype) {
-                                                                            (e.target as HTMLInputElement).showPicker();
-                                                                        }
-                                                                    } catch (err) { }
-                                                                }}
-                                                            />
-                                                        </div>
-                                                    </div>
-                                                ))}
-                                            </div>
-
-                                            {/* TEMPLATE */}
-                                            <Card className="p-4 mt-3 bg-yellow-50">
-                                                <h3 className="font-semibold text-sm mb-2">Mail Template</h3>
-                                                <Textarea
-                                                    rows={5}
-                                                    value={item.mail_template}
-                                                    onChange={(e) => {
-                                                        const updated = [...data];
-                                                        updated[idx].mail_template = e.target.value;
-                                                        setData(updated);
-                                                    }}
-                                                />
-                                            </Card>
-
-                                            {/* DELETE & UPDATE */}
-                                            <div className="mt-3 flex justify-end gap-3">
-                                                <Button variant="destructive" onClick={() => deleteFrequency(item.id)} disabled={isDeleting}>
-                                                    {isDeleting ? "Deleting..." : "Delete"}
-                                                </Button>
-                                                <Button variant="success" onClick={() => updateFrequency(item)} disabled={isUpdateing}>
-                                                    {isUpdateing ? "Updating..." : "Update"}
-                                                </Button>
-                                            </div>
-                                        </Card>
-                                    ))}
-                                </div>
+                                                    )}
+                                                </Card>
+                                            );
+                                        })}
+                                    </div>
+                                </section>
                             )}
-                        </div>
+                        </>
+                    )}
+                </div>
 
-                        {/* ========== NEW TEMPLATES ========== */}
-                        <div className="space-y-6 mt-6">
-                            {forms.map((form, idx) => (
-                                <Card key={idx} className="p-4 border mb-4">
-                                    <h2 className="font-semibold mb-3">New Template #{idx + 1}</h2>
+                {/* FIXED FOOTER */}
+                <DialogFooter className="px-6 py-3.5 border-t border-slate-200 bg-white shrink-0 flex flex-row items-center justify-between sm:justify-between gap-3">
+                    <div className="text-xs text-slate-500">
+                        {data.length} existing {data.length === 1 ? "frequency" : "frequencies"}
+                        {forms.length > 0 ? ` · ${forms.length} unsaved draft${forms.length === 1 ? "" : "s"}` : ""}
+                    </div>
+                    <div className="flex items-center gap-2.5">
+                        <Button onClick={onSubmitAll} variant="hero" disabled={isSaving || isloading || forms.length === 0}>
+                            {isSaving ? "Saving..." : "Add All Frequencies"}
+                        </Button>
 
-                                    <div className="grid grid-cols-6 gap-4">
-                                        <div>
-                                            <label className="text-sm font-medium">No. of Mails</label>
-                                            <Input type="number" min={1} value={form.no_of_mails} onChange={(e) => updateMailCountForNew(idx, parseInt(e.target.value) || 1)} />
-                                        </div>
-
-                                        <div>
-                                            <label className="text-sm font-medium">Email When</label>
-                                            <Select value={form.when} onValueChange={(val) => updateForm(idx, "when", val)}>
-                                                <SelectTrigger>
-                                                    <SelectValue placeholder="before" />
-                                                </SelectTrigger>
-                                                <SelectContent>
-                                                    <SelectItem value="before">Before</SelectItem>
-                                                    <SelectItem value="after">After</SelectItem>
-                                                </SelectContent>
-                                            </Select>
-                                        </div>
-
-                                        <div>
-                                            <label className="text-sm font-medium">Reminder Start</label>
-                                            <Input type="number" value={form.reminder_start} onChange={(e) => updateForm(idx, "reminder_start", parseInt(e.target.value) || 0)} />
-                                        </div>
-
-                                        <div>
-                                            <label className="text-sm font-medium">Unit</label>
-                                            <Select value={form.reminder_start_unit} onValueChange={(val) => updateForm(idx, "reminder_start_unit", val)}>
-                                                <SelectTrigger>
-                                                    <SelectValue placeholder="Unit" />
-                                                </SelectTrigger>
-                                                <SelectContent>
-                                                    <SelectItem value="Days">Days</SelectItem>
-                                                    <SelectItem value="Week">Week</SelectItem>
-                                                    <SelectItem value="Month">Month</SelectItem>
-                                                </SelectContent>
-                                            </Select>
-                                        </div>
-
-                                        <div>
-                                            <label className="text-sm font-medium">Reminder Field</label>
-                                            <Select value={form.reminder_field} onValueChange={(val) => updateForm(idx, "reminder_field", val)}>
-                                                <SelectTrigger>
-                                                    <SelectValue />
-                                                </SelectTrigger>
-                                                <SelectContent>
-                                                    <SelectItem value="due_date">Due Date</SelectItem>
-                                                    <SelectItem value="calibration_date">Calibration Date</SelectItem>
-                                                </SelectContent>
-                                            </Select>
-                                        </div>
-
-                                        <div>
-                                            <label className="text-sm font-medium">Priority</label>
-                                            <Select value={form.priority} onValueChange={(val) => updateForm(idx, "priority", val)}>
-                                                <SelectTrigger>
-                                                    <SelectValue />
-                                                </SelectTrigger>
-                                                <SelectContent>
-                                                    <SelectItem value="normal">Normal</SelectItem>
-                                                    <SelectItem value="high">High</SelectItem>
-                                                    <SelectItem value="low">Low</SelectItem>
-                                                </SelectContent>
-                                            </Select>
-                                        </div>
-                                    </div>
-
-                                    {/* Email Mode — card toggle */}
-                                    <div className="mt-3">
-                                        <label className="text-sm font-semibold text-gray-700 mb-2 block">Email Mode</label>
-                                        <div className="grid grid-cols-2 gap-3">
-                                            {/* Single card */}
-                                            <button
-                                                type="button"
-                                                onClick={() => updateForm(idx, "email_mode", "single")}
-                                                className={`relative flex items-start gap-3 p-3 rounded-xl border-2 text-left transition-all duration-200 cursor-pointer ${
-                                                    (form.email_mode || 'single') === 'single'
-                                                        ? 'border-indigo-500 bg-indigo-50 shadow-sm'
-                                                        : 'border-gray-200 bg-white hover:border-gray-300 hover:bg-gray-50'
-                                                }`}
-                                            >
-                                                <span className={`mt-0.5 p-1.5 rounded-lg ${
-                                                    (form.email_mode || 'single') === 'single' ? 'bg-indigo-100 text-indigo-600' : 'bg-gray-100 text-gray-400'
-                                                }`}>
-                                                    <Mail className="h-4 w-4" />
-                                                </span>
-                                                <span className="flex-1 min-w-0">
-                                                    <span className={`block text-xs font-semibold ${
-                                                        (form.email_mode || 'single') === 'single' ? 'text-indigo-700' : 'text-gray-700'
-                                                    }`}>Single</span>
-                                                    <span className="block text-[11px] text-gray-500 mt-0.5 leading-tight">One email per instrument</span>
-                                                </span>
-                                                {(form.email_mode || 'single') === 'single' && (
-                                                    <CheckCircle2 className="h-4 w-4 text-indigo-500 absolute top-2 right-2 flex-shrink-0" />
-                                                )}
-                                            </button>
-
-                                            {/* Bulk card */}
-                                            <button
-                                                type="button"
-                                                onClick={() => updateForm(idx, "email_mode", "bulk")}
-                                                className={`relative flex items-start gap-3 p-3 rounded-xl border-2 text-left transition-all duration-200 cursor-pointer ${
-                                                    form.email_mode === 'bulk'
-                                                        ? 'border-emerald-500 bg-emerald-50 shadow-sm'
-                                                        : 'border-gray-200 bg-white hover:border-gray-300 hover:bg-gray-50'
-                                                }`}
-                                            >
-                                                <span className={`mt-0.5 p-1.5 rounded-lg ${
-                                                    form.email_mode === 'bulk' ? 'bg-emerald-100 text-emerald-600' : 'bg-gray-100 text-gray-400'
-                                                }`}>
-                                                    <Layers className="h-4 w-4" />
-                                                </span>
-                                                <span className="flex-1 min-w-0">
-                                                    <span className={`block text-xs font-semibold ${
-                                                        form.email_mode === 'bulk' ? 'text-emerald-700' : 'text-gray-700'
-                                                    }`}>Bulk</span>
-                                                    <span className="block text-[11px] text-gray-500 mt-0.5 leading-tight">All instruments in one email</span>
-                                                </span>
-                                                {form.email_mode === 'bulk' && (
-                                                    <CheckCircle2 className="h-4 w-4 text-emerald-500 absolute top-2 right-2 flex-shrink-0" />
-                                                )}
-                                            </button>
-                                        </div>
-
-                                        {/* Bulk Columns Customizer (New Form) */}
-                                        {form.email_mode === 'bulk' && (
-                                            <div className="mt-3 p-3.5 bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/40 rounded-xl space-y-2.5 animate-in fade-in">
-                                                <div className="flex items-center justify-between">
-                                                    <div className="flex items-center gap-2">
-                                                        <Columns className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                                                        <span className="text-xs font-bold text-emerald-900 dark:text-emerald-200">
-                                                            Bulk Email Table Columns ({((form.bulk_columns || DEFAULT_BULK_COLUMNS) as string[]).length} selected)
-                                                        </span>
-                                                    </div>
-                                                    <div className="flex items-center gap-1.5">
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => setFormBulkPreset(idx, 'compact')}
-                                                            className="text-[10px] font-semibold px-2 py-0.5 rounded bg-white dark:bg-emerald-900 border border-emerald-300 text-emerald-700 dark:text-emerald-200 hover:bg-emerald-100 cursor-pointer"
-                                                        >
-                                                            Compact
-                                                        </button>
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => setFormBulkPreset(idx, 'standard')}
-                                                            className="text-[10px] font-semibold px-2 py-0.5 rounded bg-white dark:bg-emerald-900 border border-emerald-300 text-emerald-700 dark:text-emerald-200 hover:bg-emerald-100 cursor-pointer"
-                                                        >
-                                                            Standard
-                                                        </button>
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => setFormBulkPreset(idx, 'full')}
-                                                            className="text-[10px] font-semibold px-2 py-0.5 rounded bg-white dark:bg-emerald-900 border border-emerald-300 text-emerald-700 dark:text-emerald-200 hover:bg-emerald-100 cursor-pointer"
-                                                        >
-                                                            Full Details
-                                                        </button>
-                                                    </div>
-                                                </div>
-
-                                                <div className="flex flex-wrap gap-1.5 pt-1">
-                                                    {MASTER_COLUMNS_OPTIONS.map((col) => {
-                                                        const isSelected = (form.bulk_columns || DEFAULT_BULK_COLUMNS).includes(col.key);
-                                                        return (
-                                                            <button
-                                                                key={col.key}
-                                                                type="button"
-                                                                onClick={() => toggleFormBulkColumn(idx, col.key)}
-                                                                className={`text-xs px-2.5 py-1 rounded-lg border transition-all flex items-center gap-1.5 cursor-pointer font-medium ${
-                                                                    isSelected
-                                                                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs font-semibold'
-                                                                        : 'bg-white dark:bg-card text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:border-emerald-300'
-                                                                }`}
-                                                            >
-                                                                {isSelected && <CheckCircle2 className="w-3 h-3 text-white" />}
-                                                                {col.label}
-                                                            </button>
-                                                        );
-                                                    })}
-                                                </div>
-                                            </div>
-                                        )}
-                                    </div>
-
-                                    <div className="mt-4 space-y-2">
-                                        <label className="text-sm font-medium">Mail Times & Priority</label>
-
-                                        {form.mail_times.map((mt, mailIdx) => (
-                                            <div key={mailIdx} className="flex items-center gap-3 bg-muted/20 p-3 rounded-md">
-                                                <div className="flex-1">
-                                                    <label className="text-xs font-medium block">Mail {mailIdx + 1} Time</label>
-                                                    <Input 
-                                                        type="time" 
-                                                        value={mt.time} 
-                                                        onChange={(e) => updateMailTime(idx, mailIdx, "time", e.target.value)} 
-                                                        onClick={(e) => {
-                                                            try {
-                                                                if ("showPicker" in HTMLInputElement.prototype) {
-                                                                    (e.target as HTMLInputElement).showPicker();
-                                                                }
-                                                            } catch (err) { }
-                                                        }}
-                                                    />
-                                                </div>
-                                            </div>
-                                        ))}
-                                    </div>
-
-                                    <Card className="p-4 mt-4 bg-yellow-50 border-yellow-200">
-                                        <h3 className="font-semibold text-sm mb-2">Mail Template</h3>
-                                        <Textarea rows={6} value={form.mail_template} onChange={(e) => updateForm(idx, "mail_template", e.target.value)} />
-                                    </Card>
-
-                                    <div className="flex justify-end p-2">
-                                        <Button variant="destructive" size="icon" onClick={() => deletetemplate(idx)}>
-                                            <Trash2 className="h-4 w-4" />
-                                        </Button>
-                                    </div>
-                                </Card>
-                            ))}
-                        </div>
-
-                        {/* FOOTER */}
-                        <DialogFooter>
-                            <Button onClick={onSubmitAll} variant="hero" disabled={isSaving}>
-                                {isSaving ? "Saving..." : "Add All Frequencies"}
-                            </Button>
-
-                            <Button type="button" variant="secondary" onClick={addTemplate} disabled={isSaving}>
-                                + Add Another
-                            </Button>
-                        </DialogFooter>
-                    </>
-                )}
+                        <Button type="button" variant="secondary" onClick={addTemplate} disabled={isSaving || isloading}>
+                            + Add Another
+                        </Button>
+                    </div>
+                </DialogFooter>
 
             </DialogContent>
         </Dialog>
