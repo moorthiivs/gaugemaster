@@ -3776,9 +3776,9 @@ export default function CalibrationWizard() {
     };
 
     targetTbl.rows.push(newRow);
-    const evaluatedBlocks = evaluateAllCanvasBlocks(updatedBlocks);
+    const evaluatedBlocks = evaluateAllCanvasBlocks(updatedBlocks, { forceFull: true });
     setWizardLayoutBlocks(evaluatedBlocks);
-    toast.success(`Added parameter row ${newPointNum}`);
+    toast.success(`Added calibration point ${newPointNum}`);
   };
 
   const handleWizardCanvasAddStatementRow = (
@@ -3848,7 +3848,7 @@ export default function CalibrationWizard() {
       targetTbl = updatedBlocks[blockIndex];
     }
     if (!targetTbl || !targetTbl.rows || targetTbl.rows.length <= 1) {
-      toast.error("Table must have at least 1 specification row");
+      toast.error("Table must have at least 1 calibration point");
       return;
     }
 
@@ -3857,9 +3857,9 @@ export default function CalibrationWizard() {
       r.point_number = idx + 1;
     });
 
-    const evaluatedBlocks = evaluateAllCanvasBlocks(updatedBlocks);
+    const evaluatedBlocks = evaluateAllCanvasBlocks(updatedBlocks, { forceFull: true });
     setWizardLayoutBlocks(evaluatedBlocks);
-    toast.info(`Deleted row ${rowIndex + 1}`);
+    toast.info(`Removed point ${rowIndex + 1}`);
   };
 
   const handleWizardUpdateTableNominal = (
@@ -4001,9 +4001,21 @@ export default function CalibrationWizard() {
                     <th
                       key={rIdx}
                       style={{ width: dataColWidthVal, minWidth: dataColWidthVal }}
-                      className="py-1 px-1.5 font-bold text-foreground text-center"
+                      className="py-1 px-1 font-bold text-foreground text-center"
                     >
-                      {r.point_number ?? (rIdx + 1)}
+                      <div className="flex items-center justify-center gap-0.5">
+                        <span>{r.point_number ?? (rIdx + 1)}</span>
+                        {tbl.rows.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleWizardCanvasDeleteRow(bIdx, isSplit, cIdx, rIdx)}
+                            className="p-0.5 rounded text-muted-foreground/70 hover:text-destructive hover:bg-destructive/10 transition-colors cursor-pointer"
+                            title={`Delete point ${r.point_number ?? (rIdx + 1)}`}
+                          >
+                            <Trash2 className="w-2.5 h-2.5" />
+                          </button>
+                        )}
+                      </div>
                     </th>
                   ))}
                 </tr>
@@ -4156,8 +4168,8 @@ export default function CalibrationWizard() {
                                   onChange={(newVal) => {
                                     handleWizardCanvasCellChange(
                                       bIdx,
-                                      false,
-                                      0,
+                                      isSplit,
+                                      cIdx,
                                       rIdx,
                                       col.id,
                                       newVal,
@@ -4309,6 +4321,36 @@ export default function CalibrationWizard() {
                 ))}
               </tbody>
             </table>
+          </div>
+          <div className="bg-muted/30 px-3 py-1.5 border-t flex items-center justify-between gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7 text-xs gap-1.5 font-medium border-dashed border-primary/40 hover:bg-primary/5 text-primary"
+              onClick={() => handleWizardCanvasAddRow(bIdx, isSplit, cIdx)}
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add Point ({tbl.rows.length + 1})
+            </Button>
+            <div className="flex items-center gap-3">
+              <span className="text-[10px] text-muted-foreground font-mono">
+                {tbl.rows.length} {tbl.rows.length === 1 ? "point" : "points"} configured
+              </span>
+              {tbl.rows.length > 1 && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => handleWizardCanvasDeleteRow(bIdx, isSplit, cIdx, tbl.rows.length - 1)}
+                  className="h-7 px-2.5 text-xs text-muted-foreground hover:text-destructive hover:bg-destructive/10 font-medium gap-1"
+                  title="Remove last calibration point"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  Remove Last Point
+                </Button>
+              )}
+            </div>
           </div>
           {tbl.footerNote && (
             <div className="p-1.5 text-[10px] italic bg-muted/20 border-t text-center text-muted-foreground">
@@ -5158,9 +5200,24 @@ export default function CalibrationWizard() {
               Add Statement Row
             </Button>
           </div>
-          <span className="text-[10px] text-muted-foreground font-mono">
-            {tbl.rows.length} {tbl.rows.length === 1 ? "row" : "rows"} configured
-          </span>
+          <div className="flex items-center gap-3">
+            <span className="text-[10px] text-muted-foreground font-mono">
+              {tbl.rows.length} {tbl.rows.length === 1 ? "row" : "rows"} configured
+            </span>
+            {tbl.rows.length > 1 && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => handleWizardCanvasDeleteRow(bIdx, isSplit, cIdx, tbl.rows.length - 1)}
+                className="h-7 px-2.5 text-xs text-muted-foreground hover:text-destructive hover:bg-destructive/10 font-medium gap-1"
+                title="Remove last point / row"
+              >
+                <Trash2 className="w-3 h-3" />
+                Remove Last Point
+              </Button>
+            )}
+          </div>
         </div>
         {tbl.footerNote && (
           <div className="p-1.5 text-[10px] italic bg-muted/20 border-t text-center text-muted-foreground">
