@@ -1,5 +1,5 @@
 import { useSEO } from "@/hooks/useSEO";
-import { Mail, Shield, Bell, Save, Palette, Award, MapPin, Sparkles } from "lucide-react";
+import { Mail, Shield, Bell, Save, Palette, Award, MapPin, Sparkles, LayoutDashboard } from "lucide-react";
 import MailConfig from "./settings/MailConfig";
 import ThemeSettings from "./settings/ThemeSettings";
 import ReminderConfig from "./settings/ReminderConfig";
@@ -9,6 +9,7 @@ import BackupSettings from "./settings/BackupSettings";
 import CertificateConfig from "./settings/CertificateConfig";
 import LocationSettings from "./settings/LocationSettings";
 import AiConfig from "./settings/AiConfig";
+import DashboardDisplayConfig from "./settings/DashboardDisplayConfig";
 
 export default function Settings() {
   useSEO({
@@ -51,6 +52,13 @@ export default function Settings() {
       label: "Certificate Config",
       icon: <Award className="w-4 h-4 text-teal-500" />,
       content: <CertificateConfig />,
+    },
+    {
+      category: "System Preferences",
+      value: "display",
+      label: "Dashboard & Display",
+      icon: <LayoutDashboard className="w-4 h-4 text-cyan-500" />,
+      content: <DashboardDisplayConfig />,
     },
     {
       category: "System Preferences",

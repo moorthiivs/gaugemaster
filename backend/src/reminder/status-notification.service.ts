@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, Between, LessThan, Not, In } from 'typeorm';
 import { Cron, CronExpression } from '@nestjs/schedule';
@@ -7,6 +7,7 @@ import { LocationEmail } from '../settings/entities/location-email.entity';
 import { Setting } from '../settings/entities/setting.entity';
 import { MailerService } from '../mail/mailer.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { ReminderService } from './reminder.service';
 
 function escapeHtml(str: any): string {
   if (str === null || str === undefined) return '';
@@ -31,6 +32,8 @@ export class StatusNotificationService {
     private readonly settingRepository: Repository<Setting>,
     private readonly mailerService: MailerService,
     private readonly notificationsService: NotificationsService,
+    @Optional()
+    private readonly reminderService?: ReminderService,
   ) {}
 
   /**
@@ -48,7 +51,7 @@ export class StatusNotificationService {
         timeZone: 'Asia/Kolkata',
         hour: '2-digit',
         minute: '2-digit',
-        hour12: false,
+        hourCycle: 'h23',
       });
       const currentTimeStr = timeFormatter.format(now); // e.g. "09:00"
 
@@ -88,6 +91,10 @@ export class StatusNotificationService {
           await this.processDueSoonReminders(unconfiguredCompId);
           await this.processOverdueReminders(unconfiguredCompId);
         }
+      }
+
+      if (this.reminderService) {
+        await this.reminderService.processDailyApprovalFieldReminders(todayDateStr, currentTimeStr);
       }
     } catch (err) {
       this.logger.error(`Error in handleScheduledStatusNotifications: ${err.message}`, err.stack);

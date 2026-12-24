@@ -4,6 +4,7 @@ import { ReminderService } from './reminder.service';
 import { Instrument } from '../instruments/instrument.entity';
 import { Setting } from '../settings/entities/setting.entity';
 import { ReminderFrequncy } from './reminder.entity';
+import { Calibration } from '../calibration/calibration.entity';
 import { MailerService } from '../mail/mailer.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { createMockRepository } from '../../test/utils/repository.mock';
@@ -13,6 +14,7 @@ describe('ReminderService (Single & Bulk Frequency + Recipient Matching)', () =>
   let instrumentRepo: ReturnType<typeof createMockRepository>;
   let settingRepo: ReturnType<typeof createMockRepository>;
   let reminderRepo: ReturnType<typeof createMockRepository>;
+  let calibrationRepo: ReturnType<typeof createMockRepository>;
   let mockMailerService: { sendMail: jest.Mock };
   let mockReminderJobService: { insert: jest.Mock; unschedule: jest.Mock };
   let mockNotificationsService: { createNotification: jest.Mock };
@@ -21,6 +23,7 @@ describe('ReminderService (Single & Bulk Frequency + Recipient Matching)', () =>
     instrumentRepo = createMockRepository();
     settingRepo = createMockRepository();
     reminderRepo = createMockRepository();
+    calibrationRepo = createMockRepository();
     mockMailerService = { sendMail: jest.fn().mockResolvedValue(undefined) };
     mockReminderJobService = {
       insert: jest.fn().mockResolvedValue(undefined),
@@ -34,6 +37,7 @@ describe('ReminderService (Single & Bulk Frequency + Recipient Matching)', () =>
         { provide: getRepositoryToken(Instrument), useValue: instrumentRepo },
         { provide: getRepositoryToken(Setting), useValue: settingRepo },
         { provide: getRepositoryToken(ReminderFrequncy), useValue: reminderRepo },
+        { provide: getRepositoryToken(Calibration), useValue: calibrationRepo },
         { provide: MailerService, useValue: mockMailerService },
         { provide: 'JobService<reminder.check>', useValue: mockReminderJobService },
         { provide: NotificationsService, useValue: mockNotificationsService },
@@ -49,6 +53,7 @@ describe('ReminderService (Single & Bulk Frequency + Recipient Matching)', () =>
             mockMailerService as any,
             mockReminderJobService as any,
             mockNotificationsService as any,
+            calibrationRepo as any,
           ),
       })
       .compile();
@@ -184,5 +189,188 @@ describe('ReminderService (Single & Bulk Frequency + Recipient Matching)', () =>
     expect(bulkCall.html).toContain('Plunger Dial');
     expect(bulkCall.html).not.toContain('Far Gauge');
     expect(bulkCall.html).not.toContain('Dead Gauge');
+  });
+
+  it('skips PgBoss instrument scheduling when saving review_pending or approval_pending frequencies', async () => {
+    reminderRepo.create.mockImplementation((x) => ({ id: 'rem-workflow-1', ...x }));
+    reminderRepo.save.mockImplementation((x) => Promise.resolve(x));
+
+    const res = await service.saveReminder({
+      items: [
+        {
+          no_of_mails: 1,
+          reminder_field: 'review_pending',
+          mail_template: 'Pending review list',
+          created_by: 'admin-1',
+          companyId: 'comp-1',
+          mail_times: [{ time: '08:00' }],
+          priority: 'normal',
+          recipient_role: 'Calibration Senior',
+          email_mode: 'bulk',
+        },
+      ],
+    });
+
+    expect(res.reminders).toHaveLength(1);
+    expect(res.reminders[0].reminder_field).toBe('review_pending');
+    expect(instrumentRepo.find).not.toHaveBeenCalled();
+    expect(mockReminderJobService.insert).not.toHaveBeenCalled();
+  });
+
+  it('dispatches daily bulk emails for review_pending and approval_pending at matching HH:mm IST and dedupes same slot', async () => {
+    settingRepo.findOne.mockResolvedValue({
+      id: 'set-1',
+      companyId: 'comp-1',
+      juniorRecipients: [{ email: 'moorthi832002@gmail.com', location: '' }],
+      seniorRecipients: [{ email: 'moorthi832002@gmail.com', location: '' }],
+      supervisorRecipients: [{ email: 'moorthi832002@gmail.com', location: 'Plant 1' }],
+    });
+
+    const reviewReminder = {
+      id: 'rem-rev-1',
+      isactive: true,
+      companyId: 'comp-1',
+      created_by: { id: 'admin-1' },
+      recipient_role: 'Calibration Senior',
+      email_mode: 'bulk',
+      priority: 'high',
+      reminder_field: 'review_pending',
+      mail_times: [{ time: '08:00' }],
+      mail_template: 'Pending review items:',
+      reminder_date: new Date(0),
+    };
+
+    const approvalReminder = {
+      id: 'rem-app-1',
+      isactive: true,
+      companyId: 'comp-1',
+      created_by: { id: 'admin-1' },
+      recipient_role: 'Supervisor',
+      email_mode: 'bulk',
+      priority: 'normal',
+      reminder_field: 'approval_pending',
+      mail_times: [{ time: '08:00' }],
+      mail_template: 'Pending approval items:',
+      reminder_date: new Date(0),
+    };
+
+    const reviewCal = {
+      id: 'cal-1',
+      certificate_number: 'CAL/CERT/2026/00401',
+      instrument: { name: 'Vernier Caliper', id_code: 'VC-01' },
+      calibrated_by: 'Tech A',
+      calibration_date: new Date('2026-12-23T06:00:00Z'),
+      verdict: 'PASS',
+      approval_status: 'Calibration Completed',
+    };
+
+    const approvalCal = {
+      id: 'cal-2',
+      certificate_number: 'CAL/CERT/2026/00402',
+      instrument: { name: 'Micrometer', id_code: 'MIC-02' },
+      calibrated_by: 'Tech B',
+      reviewed_by: 'Reviewer <X>',
+      calibration_date: new Date('2026-12-22T06:00:00Z'),
+      verdict: 'PASS',
+      approval_status: 'Reviewed',
+    };
+
+    reminderRepo.find.mockResolvedValue([reviewReminder, approvalReminder]);
+    calibrationRepo.find
+      .mockResolvedValueOnce([reviewCal])
+      .mockResolvedValueOnce([approvalCal]);
+    reminderRepo.update.mockResolvedValue({ affected: 1 });
+
+    // Non-matching minute sends nothing
+    const skippedCount = await service.processDailyApprovalFieldReminders('2026-12-24', '07:59');
+    expect(skippedCount).toBe(0);
+    expect(mockMailerService.sendMail).not.toHaveBeenCalled();
+
+    // Matching 08:00 IST dispatches both
+    const sentCount = await service.processDailyApprovalFieldReminders('2026-12-24', '08:00');
+    expect(sentCount).toBe(2);
+    expect(mockMailerService.sendMail).toHaveBeenCalledTimes(2);
+
+    const revMail = mockMailerService.sendMail.mock.calls[0][0];
+    expect(revMail.to).toEqual(['moorthi832002@gmail.com']);
+    expect(revMail.subject).toContain('Review Pending List: 1 calibration pending');
+    expect(revMail.html).toContain('CAL/CERT/2026/00401');
+    expect(revMail.html).toContain('#991b1b');
+    expect(revMail.html).toContain('HIGH PRIORITY');
+    expect(revMail.html).not.toContain('Reviewed By');
+    expect(revMail.html.indexOf('Total Pending:')).toBeLessThan(revMail.html.indexOf('>#<'));
+    expect(revMail.html.indexOf('Priority:')).toBeLessThan(revMail.html.indexOf('>#<'));
+
+    const appMail = mockMailerService.sendMail.mock.calls[1][0];
+    expect(appMail.to).toEqual(['moorthi832002@gmail.com']);
+    expect(appMail.subject).toContain('Approval Pending List: 1 calibration pending');
+    expect(appMail.html).toContain('CAL/CERT/2026/00402');
+    expect(appMail.html).toContain('#1e3a8a');
+    expect(appMail.html).toContain('Reviewed By');
+    expect(appMail.html).toContain('Reviewer &lt;X&gt;');
+    expect(appMail.html.indexOf('Total Pending:')).toBeLessThan(appMail.html.indexOf('>#<'));
+    expect(appMail.html.indexOf('Priority:')).toBeLessThan(appMail.html.indexOf('>#<'));
+
+    // Re-running in the same slot is deduplicated
+    const dupCount = await service.processDailyApprovalFieldReminders('2026-12-24', '08:00');
+    expect(dupCount).toBe(0);
+    expect(mockMailerService.sendMail).toHaveBeenCalledTimes(2);
+  });
+
+  it('skips sending when 0 pending records exist and supports triggerReminderTest in single & bulk modes', async () => {
+    settingRepo.findOne.mockResolvedValue({
+      id: 'set-1',
+      companyId: 'comp-1',
+      juniorRecipients: [{ email: 'moorthi832002@gmail.com', location: '' }],
+      seniorRecipients: [],
+      supervisorRecipients: [],
+    });
+
+    const singleWorkflowReminder = {
+      id: 'rem-rev-single',
+      isactive: true,
+      companyId: 'comp-1',
+      created_by: { id: 'admin-1' },
+      recipient_role: 'Calibration Junior/Engineer',
+      email_mode: 'single',
+      priority: 'normal',
+      reminder_field: 'review_pending',
+      mail_times: [{ time: '08:00' }],
+      mail_template: 'Check {{certificate_number}} for {{device_name}}',
+    };
+
+    // Empty pending list during cron -> no email sent
+    reminderRepo.find.mockResolvedValueOnce([singleWorkflowReminder]);
+    calibrationRepo.find.mockResolvedValueOnce([]);
+    const sentWhenEmpty = await service.processDailyApprovalFieldReminders('2026-12-25', '08:00');
+    expect(sentWhenEmpty).toBe(0);
+    expect(mockMailerService.sendMail).not.toHaveBeenCalled();
+
+    // Test dispatch in single mode
+    const pendingCal = {
+      id: 'cal-single-1',
+      certificate_number: 'CAL/CERT/2026/00499',
+      instrument: { name: 'Dial Gauge', id_code: 'DG-99' },
+      calibrated_by: 'Engineer 1',
+      calibration_date: new Date('2026-12-24T06:00:00Z'),
+      verdict: 'PASS',
+      approval_status: 'Pending Review',
+    };
+    reminderRepo.findOne.mockResolvedValueOnce(singleWorkflowReminder);
+    calibrationRepo.find
+      .mockResolvedValueOnce([pendingCal])
+      .mockResolvedValueOnce([pendingCal]);
+
+    const res = await service.triggerReminderTest('rem-rev-single', 'comp-1', false);
+    expect(res).toEqual(
+      expect.objectContaining({
+        mode: 'single',
+        reminderField: 'review_pending',
+        count: 1,
+        recipients: ['moorthi832002@gmail.com'],
+      }),
+    );
+    expect(mockMailerService.sendMail).toHaveBeenCalledTimes(1);
+    expect(mockMailerService.sendMail.mock.calls[0][0].html).toContain('Check CAL/CERT/2026/00499 for Dial Gauge');
   });
 });
