@@ -83,8 +83,9 @@ export function resolveCertificateCellValue(
   const isStatusCol =
     colType === "status" ||
     colRole === "JUDGEMENT" ||
-    /judg|verdict|status|decision|acceptance/i.test(colIdLower) ||
-    /judg|verdict|status/i.test(colLabelLower);
+    (colType !== "text" &&
+      (/judg|verdict|status|decision|acceptance/i.test(colIdLower) ||
+        /judg|verdict|status/i.test(colLabelLower)));
 
   if (isStatusCol) {
     const isManualJudgement = Boolean(col.isManualJudgement) || col.judgementMode === "manual";
@@ -173,8 +174,12 @@ export function resolveCertificateCellValue(
 
   if (isSpecCol) {
     let fallbackText: any = undefined;
+    // A blank measured cell stays blank: it must never show the required value as a reading
+    const isMeasured = /actual|observed|measur/i.test(`${colIdLower} ${colLabelLower}`);
     if (isDescCol) {
       fallbackText = row.description;
+    } else if (isMeasured) {
+      fallbackText = undefined;
     } else if (isReqDimCol) {
       fallbackText = row.required_dimension || row.specification;
     } else if (colIdLower === "specification" || /spec/i.test(colLabelLower)) {

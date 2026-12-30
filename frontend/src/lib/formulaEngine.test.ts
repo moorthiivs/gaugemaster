@@ -20,6 +20,7 @@ import {
   tableHasJudgementColumn,
   isReferenceOnlyTable,
 } from "./formulaEngine.js";
+import { resolveCertificateCellValue } from "./cellValueResolver.js";
 
 function runTests() {
   console.log("=== RUNNING FORMULA ENGINE PRODUCTION AUDIT TESTS ===");
@@ -934,6 +935,84 @@ function runTests() {
     isReferenceOnlyTable(plungerBlocks[3]),
     "IS 2092 Reference table is identified as reference-only"
   );
+
+  // --- Manually entered columns without a formula keep the typed value ---
+  console.log("\n--- Manual columns without a formula ---");
+  {
+    const manualRow = (dev: any, row: any = {}, extraCols: any[] = []) =>
+      evaluateAllCanvasBlocks(
+        [
+          {
+            id: "manual_tbl",
+            type: "table_grid",
+            tolerance: 0.002,
+            decimal_places: 3,
+            columns: [
+              { id: "required_dimension", type: "text", label: "REQUIRED DIMENSION" },
+              { id: "actual_dimension", type: "text", label: "ACTUAL DIMENSION" },
+              { id: "deviation", label: "DEVIATION", ...dev },
+              ...extraCols,
+              { id: "judgemet", type: "status", role: "JUDGEMENT", label: "Judgemet", judgementMode: "manual", isManualJudgement: true },
+            ],
+            rows: [
+              {
+                required_dimension: "V Block Difference 0.005",
+                actual_dimension: "0.004",
+                specification: "16.999",
+                nominal: 16.999,
+                deviation: "0.001",
+                judgemet: "OK",
+                ...row,
+              },
+            ],
+          },
+        ],
+        { forceFull: true }
+      )[0].rows[0];
+
+    for (const type of ["text", "reading", "nominal", "number"]) {
+      const got = manualRow({ type }).deviation;
+      assert(got === "0.001", `Typed deviation kept for ${type} column (got ${got})`);
+      const early = manualRow({ type }, { actual_dimension: "", error: "-" }).deviation;
+      assert(early === "0.001", `Typed deviation kept for ${type} column before actual is entered (got ${early})`);
+    }
+    for (const id of ["error", "avg", "average"]) {
+      const got = manualRow({ type: "reading" }, { [id]: "0.007" }, [{ id, type: "number", label: id }])[id];
+      assert(got === "0.007", `Typed ${id} kept for number column (got ${got})`);
+    }
+    for (const dev of [{ type: "formula", formula: "actual - nominal" }, { type: "formula", role: "CALCULATED", formula: "actual_dimension - nominal" }]) {
+      const got = manualRow(dev).deviation;
+      assert(got === "-0.001", `Formula deviation still calculated (got ${got})`);
+    }
+    const cellCalc = manualRow({ type: "text" }, { cellFormulas: { deviation: "actual - nominal" } }).deviation;
+    assert(parseFloat(cellCalc) === -0.001, `Cell formula still calculated (got ${cellCalc})`);
+    const mixed = manualRow({ type: "text" }, {}, [{ id: "error", type: "formula", label: "ERROR", formula: "actual - nominal" }]);
+    assert(mixed.deviation === "0.001" && parseFloat(mixed.error) === -0.001, `Calculated error does not overwrite typed deviation (got ${mixed.deviation}, ${mixed.error})`);
+  }
+
+  // --- Hidden values that do not match what the user sees ---
+  {
+    const run = (columns: any[], row: any, title = "") =>
+      evaluateAllCanvasBlocks([{ id: "h", type: "table_grid", title, tolerance: 0.005, decimal_places: 3, columns, rows: [row] }], { forceFull: true })[0].rows[0];
+    const cols = [
+      { id: "required_dimension", type: "text", label: "REQUIRED DIMENSION" },
+      { id: "actual_dimension", type: "text", label: "ACTUAL DIMENSION" },
+      { id: "deviation", type: "text", label: "DEVIATION" },
+      { id: "judgemet", type: "status", role: "JUDGEMENT", label: "Judgemet", isManualJudgement: true },
+    ];
+    for (const shown of ["V Block Difference 0.005", "BY VISUAL", ""]) {
+      const r = run(cols, { specification: "16.999", nominal: 16.999, nom: 16.999, lower_limit: 16.997, upper_limit: 17.001, required_dimension: shown, actual_dimension: "0.004", deviation: "0.001", judgemet: "OK" });
+      assert(r.specification === undefined && r.nominal !== 16.999 && r.upper_limit < 1 && r.deviation === "0.001", `Stale hidden specification dropped when "${shown}" is shown`, r);
+    }
+    const kept = run([cols[0], { id: "actual", type: "reading", label: "ACTUAL" }, { id: "deviation", type: "formula", label: "DEVIATION", formula: "actual - nominal" }], { specification: "10.000", nominal: 10, required_dimension: "Shaft Dia", actual: "10.002" });
+    assert(kept.deviation === "+0.002", `Hidden specification kept when a formula needs it (got ${kept.deviation})`);
+    const statusText = { id: "status", type: "text", label: "0.02mm New" };
+    const lim = run([{ id: "nominal", type: "nominal", label: "Length" }, statusText], { nominal: "0.000", status: "±0.020" }, "Acceptance criteria");
+    assert(lim.status === "±0.020", `Text column with id "status" keeps its value (got ${lim.status})`);
+    assert(!tableHasJudgementColumn({ columns: [statusText] }), "Text column with id status is not a judgement column");
+    const blankActual = resolveCertificateCellValue({ required_dimension: "5", actual_dimension: "" }, cols[1] as any);
+    assert(blankActual === "-", `Blank actual dimension never shows the required dimension (got ${blankActual})`);
+  }
 
   console.log(`\n=== FINAL FORMULA ENGINE TEST RESULT: ${passed} PASSED, ${failed} FAILED ===`);
   if (failed > 0) process.exit(1);

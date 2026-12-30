@@ -1053,18 +1053,29 @@ export function isPointNoCol(col: any): boolean {
   );
 }
 
+/** A free-text column is never a judgement just because its id or label says "status". */
+export function isJudgementColumn(c: any): boolean {
+  if (!c) return false;
+  if (c.type === 'status' || c.role === 'JUDGEMENT') return true;
+  if (c.type === 'text') return false;
+  return /judg|verdict|status|decision/i.test(c.id || '') || /judg|verdict|status/i.test(c.label || '');
+}
+
 export function tableHasJudgementColumn(columns: any[] = []): boolean {
-  return (
-    Array.isArray(columns) &&
-    columns.some(
-      (c: any) =>
-        c &&
-        (c.type === 'status' ||
-          c.role === 'JUDGEMENT' ||
-          /judg|verdict|status|decision/i.test(c.id || '') ||
-          /judg|verdict|status/i.test(c.label || '')),
-    )
-  );
+  return Array.isArray(columns) && columns.some(isJudgementColumn);
+}
+
+/**
+ * Error summary tables (parameter / limit of error / observed error) carry a limit per row and no
+ * nominal. Returns that row limit, or undefined for any other table.
+ */
+function getSummaryRowLimit(row: any, columns: any[]): number | undefined {
+  const matches = (c: any, re: RegExp) => re.test(`${c?.id || ''} ${c?.label || ''}`);
+  if (columns.some((c) => c && !isPointNoCol(c) && (c.type === 'nominal' || c.role === 'NOMINAL'))) return undefined;
+  if (!columns.some((c) => c?.type === 'reading' && matches(c, /error/i) && !matches(c, /limi?t/i))) return undefined;
+  const limitCol = columns.find((c) => matches(c, /limi?t[_ ]*of[_ ]*error/i));
+  const limit = limitCol ? parseFloat(String(row[limitCol.id] ?? '').replace(/^[±\s]+/, '')) : NaN;
+  return limit > 0 ? limit : undefined;
 }
 
 export function isReferenceOnlyTable(table: any, columns: any[] = []): boolean {
@@ -1894,6 +1905,84 @@ function backendHasCrossTableFormula(layoutBlocks: any[]): boolean {
 }
 
 /**
+ * A column is calculated only when it is configured that way: it has a formula, is a
+ * Formula column, or carries the CALCULATED role without a manual entry type.
+ * The column name (deviation, error, avg...) alone never triggers a calculation.
+ */
+export function isCalculatedColumn(col: any): boolean {
+  if (!col) return false;
+  if (String(col.formula || col.customFormula || '').trim()) return true;
+  if (col.type === 'formula') return true;
+  const isManualType = /^(text|reading|trial|number|nominal|tolerance)$/i.test(String(col.type || ''));
+  return col.role === 'CALCULATED' && !isManualType;
+}
+
+/**
+ * A row can carry a specification copied from an older template or instrument that is not shown
+ * in the table and no longer matches the visible required dimension. Drop it, with the nominal and
+ * limits derived from it, so they are derived again from what the user sees. It is kept when a
+ * calculated column needs it and the visible text holds no usable dimension.
+ */
+export function clearHiddenSpecification(row: any, columns: any[] = []): void {
+  const hidden = String(row?.specification ?? '').trim();
+  if (!hidden || row.required_dimension === undefined || row.required_dimension === null) return;
+  if (!columns.some((c) => c?.id === 'required_dimension')) return;
+  const showsNominal = columns.some(
+    (c) =>
+      c &&
+      !isPointNoCol(c) &&
+      (c.type === 'nominal' ||
+        c.role === 'NOMINAL' ||
+        c.role === 'SPECIFICATION' ||
+        /^(specification|spec|nominal|nominal_value|std_spec|std_value)$/i.test(c.id || ''))
+  );
+  const shown = String(row.required_dimension).trim();
+  if (showsNominal || hidden === shown) return;
+
+  const needsNominal =
+    columns.some(
+      (c) =>
+        isCalculatedColumn(c) ||
+        ((c?.type === 'status' || c?.role === 'JUDGEMENT') && !c.isManualJudgement && c.judgementMode !== 'manual')
+    ) || Object.keys(row.cellFormulas || row._cellFormulas || {}).length > 0;
+  if (needsNominal && !(shown && parseSpecification(shown).isValid)) return;
+
+  for (const key of [
+    'specification', 'specificationText', 'specification_text', 'nominal', 'nominal_value', 'nom',
+    'lowerTolerance', 'upperTolerance', 'lower_tolerance', 'upper_tolerance',
+    'lowerLimit', 'upperLimit', 'lower_limit', 'upper_limit', 'min_limit', 'max_limit',
+  ]) {
+    delete row[key];
+  }
+}
+
+/**
+ * Snapshots typed values of deviation/error/avg columns that are not calculated, and returns
+ * a function that puts them back after calculated columns sync their shared aliases.
+ */
+function preserveManualValues(target: any, columns: any[]): () => void {
+  const manual = columns
+    .filter(
+      (c) =>
+        c &&
+        (/^(deviation|error|avg|average)$/.test(String(c.id || '')) ||
+          (c.type === 'text' && /^(status|judgement|verdict)$/.test(String(c.id || '')))) &&
+        c.type !== 'status' &&
+        c.role !== 'JUDGEMENT' &&
+        !isCalculatedColumn(c) &&
+        !target.cellFormulas?.[c.id] &&
+        !target._cellFormulas?.[c.id]
+    )
+    .map((c) => ({ id: c.id, exists: c.id in target, value: target[c.id] }));
+  return () => {
+    for (const m of manual) {
+      if (m.exists) target[m.id] = m.value;
+      else delete target[m.id];
+    }
+  };
+}
+
+/**
  * Server-side authoritative recalculation gate.
  * Recalculates all derived formula cells and evaluates compliance judgements
  * across all canvas blocks using zero-eval AST metrology.
@@ -1949,14 +2038,7 @@ export function recalculateCalibrationLayoutBlocks(layoutBlocks: any[]): Recalcu
       if (columns.length === 0 || rows.length === 0) continue;
 
       const isRefTable = isReferenceOnlyTable(table, columns);
-      const statusCol = columns.find(
-        (c: any) =>
-          c &&
-          (c.type === 'status' ||
-            c.role === 'JUDGEMENT' ||
-            /judg|verdict|status|decision/i.test(c.id || '') ||
-            /judg|verdict|status/i.test(c.label || '')),
-      );
+      const statusCol = columns.find(isJudgementColumn);
       const hasStatusCol = Boolean(statusCol);
       const shouldEvaluateRowVerdict = !isRefTable && (hasStatusCol || !canvasHasJudgementCol);
 
@@ -1966,6 +2048,8 @@ export function recalculateCalibrationLayoutBlocks(layoutBlocks: any[]): Recalcu
       for (const row of rows) {
         if (!row || typeof row !== 'object' || Array.isArray(row) || row.is_merged || row.isMerged) continue;
 
+        if (!isRefTable) clearHiddenSpecification(row, columns);
+        const restoreManualValues = preserveManualValues(row, columns);
         const baseCtx = buildRowEvaluationContext(row, columns, tableTol, tableDec);
         if (!isRefTable) {
           row.nominal = baseCtx.isMaxLimit ? 0 : (row.nominal !== undefined && row.nominal !== 0 ? row.nominal : baseCtx.nom);
@@ -1998,14 +2082,7 @@ export function recalculateCalibrationLayoutBlocks(layoutBlocks: any[]): Recalcu
             col.customFormula ||
             col.formula;
 
-          const isCalculatedCol =
-            effectiveFormula ||
-            col.type === 'formula' ||
-            col.role === 'CALCULATED' ||
-            colId === 'average' ||
-            colId === 'avg' ||
-            colId === 'error' ||
-            colId === 'deviation';
+          const isCalculatedCol = Boolean(effectiveFormula) || isCalculatedColumn(col);
 
           if (isCalculatedCol && !(statusCol && colId === statusCol.id)) {
             let formulaToUse = effectiveFormula;
@@ -2037,6 +2114,7 @@ export function recalculateCalibrationLayoutBlocks(layoutBlocks: any[]): Recalcu
                   row.average = calculatedVal;
                   row.avg = calculatedVal;
                 }
+                restoreManualValues();
               }
             }
           }
@@ -2049,6 +2127,7 @@ export function recalculateCalibrationLayoutBlocks(layoutBlocks: any[]): Recalcu
             delete row.judgement;
             delete row.verdict;
           }
+          restoreManualValues();
           continue;
         }
 
@@ -2096,7 +2175,11 @@ export function recalculateCalibrationLayoutBlocks(layoutBlocks: any[]): Recalcu
         } else {
           const ctx = buildRowEvaluationContext(row, columns, tableTol, tableDec);
           if (ctx.hasReading && ctx.actualVal !== undefined) {
-            const isPass = ctx.actualVal >= (ctx.lowerLimit - 1e-9) && ctx.actualVal <= (ctx.upperLimit + 1e-9);
+            const rowLimit = getSummaryRowLimit(row, columns);
+            const isPass =
+              rowLimit !== undefined
+                ? Math.abs(ctx.actualVal) <= rowLimit + 1e-9
+                : ctx.actualVal >= (ctx.lowerLimit - 1e-9) && ctx.actualVal <= (ctx.upperLimit + 1e-9);
             rowVerdict = isPass ? 'PASS' : 'FAIL';
           }
         }
@@ -2121,6 +2204,7 @@ export function recalculateCalibrationLayoutBlocks(layoutBlocks: any[]): Recalcu
           row.judgement = '-';
           row.status = '-';
         }
+        restoreManualValues();
       }
     }
   }

@@ -611,5 +611,107 @@ describe('Authoritative Metrology & Formula Engine (Backend)', () => {
       expect(res.layoutBlocks[0].rows[1].judgement).toBe('PASS');
     });
   });
-});
 
+  describe('Manually entered columns without a formula', () => {
+    const build = (dev: any, row: any = {}, extraCols: any[] = []) => [
+      {
+        id: 'table_1',
+        type: 'table_grid',
+        tolerance: 0.002,
+        decimal_places: 3,
+        columns: [
+          { id: 'required_dimension', type: 'text', label: 'REQUIRED DIMENSION' },
+          { id: 'actual_dimension', type: 'text', label: 'ACTUAL DIMENSION' },
+          { id: 'deviation', label: 'DEVIATION', ...dev },
+          ...extraCols,
+          { id: 'judgemet', type: 'status', role: 'JUDGEMENT', label: 'Judgemet', judgementMode: 'manual', isManualJudgement: true },
+        ],
+        rows: [
+          {
+            required_dimension: 'V Block Difference 0.005',
+            actual_dimension: '0.004',
+            specification: '16.999',
+            nominal: 16.999,
+            deviation: '0.001',
+            judgemet: 'OK',
+            ...row,
+          },
+        ],
+      },
+    ];
+    const save = (blocks: any[]) => recalculateCalibrationLayoutBlocks(blocks).layoutBlocks[0].rows[0];
+
+    it.each(['text', 'reading', 'nominal', 'number'])('keeps the typed deviation for a %s column', (type) => {
+      expect(save(build({ type })).deviation).toBe('0.001');
+    });
+
+    it.each(['error', 'avg', 'average'])('keeps a typed %s column', (id) => {
+      const row = save(build({ type: 'text' }, { [id]: '0.007' }, [{ id, type: 'number', label: id }]));
+      expect(row[id]).toBe('0.007');
+    });
+
+    it('still calculates formula columns, with and without formula text', () => {
+      expect(save(build({ type: 'formula', formula: 'actual - nominal' })).deviation).toBe('-0.001');
+      expect(save(build({ type: 'formula' })).deviation).toBe('-0.001');
+      expect(save(build({ role: 'CALCULATED' })).deviation).toBe('-0.001');
+    });
+
+    it('still calculates a single cell that has its own formula', () => {
+      expect(save(build({ type: 'text' }, { cellFormulas: { deviation: 'actual - nominal' } })).deviation).toBe('-0.001');
+    });
+
+    it('does not let a calculated error column overwrite a typed deviation', () => {
+      const row = save(build({ type: 'text' }, {}, [{ id: 'error', type: 'formula', label: 'ERROR', formula: 'actual - nominal' }]));
+      expect(row.error).toBe('-0.001');
+      expect(row.deviation).toBe('0.001');
+    });
+  });
+
+  describe('Hidden values that do not match what the user sees', () => {
+    const run = (columns: any[], rows: any[], extra: any = {}) =>
+      recalculateCalibrationLayoutBlocks([{ id: 't', type: 'table_grid', tolerance: 0.005, decimal_places: 3, columns, rows, ...extra }]);
+    const manualCols = [
+      { id: 'required_dimension', type: 'text', label: 'REQUIRED DIMENSION' },
+      { id: 'actual_dimension', type: 'text', label: 'ACTUAL DIMENSION' },
+      { id: 'deviation', type: 'text', label: 'DEVIATION' },
+      { id: 'judgemet', type: 'status', role: 'JUDGEMENT', label: 'Judgemet', isManualJudgement: true },
+    ];
+    const stale = { specification: '16.999', nominal: 16.999, nom: 16.999, lower_limit: 16.997, upper_limit: 17.001, judgemet: 'OK' };
+
+    it.each(['V Block Difference 0.005', 'BY VISUAL', ''])('drops a stale hidden specification when "%s" is shown', (shown) => {
+      const row = run(manualCols, [{ ...stale, required_dimension: shown, actual_dimension: '0.004', deviation: '0.001' }]).layoutBlocks[0].rows[0];
+      expect(row.specification).toBeUndefined();
+      expect(row.nominal).not.toBe(16.999);
+      expect(row.upper_limit).toBeLessThan(1);
+      expect(row.deviation).toBe('0.001');
+    });
+
+    it('keeps a hidden specification that a calculated column still needs', () => {
+      const cols = [manualCols[0], { id: 'actual', type: 'reading', label: 'ACTUAL' }, { id: 'deviation', type: 'formula', label: 'DEVIATION', formula: 'actual - nominal' }];
+      const row = run(cols, [{ specification: '10.000', nominal: 10, required_dimension: 'Shaft Dia', actual: '10.002' }]).layoutBlocks[0].rows[0];
+      expect(row.deviation).toBe('+0.002');
+    });
+
+    it('keeps typed limits in a text column whose id is "status"', () => {
+      const cols = [
+        { id: 'nominal', type: 'nominal', label: 'Measured length' },
+        { id: 'reading', type: 'text', label: '0.01mm New' },
+        { id: 'status', type: 'text', label: '0.02mm New' },
+      ];
+      const row = run(cols, [{ nominal: '0.000', reading: '±0.010', status: '±0.020' }], { title: 'Acceptance criteria' }).layoutBlocks[0].rows[0];
+      expect(row.status).toBe('±0.020');
+    });
+
+    it('checks a summary row against its own limit when there is no judgement column', () => {
+      const cols = [
+        { id: 'parameter', type: 'text', label: 'Parameter' },
+        { id: 'limit_of_error', type: 'text', label: 'Limit of Error' },
+        { id: 'observed_error', type: 'reading', label: 'Observed Error' },
+      ];
+      const verdict = (observed_error: string) => run(cols, [{ parameter: 'Total Error', limit_of_error: '0.010', observed_error }]).overallVerdict;
+      expect(verdict('-0.006')).toBe('PASS');
+      expect(verdict('0.010')).toBe('PASS');
+      expect(verdict('-0.011')).toBe('FAIL');
+    });
+  });
+});

@@ -2863,6 +2863,84 @@ export function buildRowContext(
 }
 
 /**
+ * A column is calculated only when it is configured that way: it has a formula, is a
+ * Formula column, or carries the CALCULATED role without a manual entry type.
+ * The column name (deviation, error, avg...) alone never triggers a calculation.
+ */
+export function isCalculatedColumn(col: any): boolean {
+  if (!col) return false;
+  if (String(col.formula || col.customFormula || "").trim()) return true;
+  if (col.type === "formula") return true;
+  const isManualType = /^(text|reading|trial|number|nominal|tolerance)$/i.test(String(col.type || ""));
+  return col.role === "CALCULATED" && !isManualType;
+}
+
+/**
+ * A row can carry a specification copied from an older template or instrument that is not shown
+ * in the table and no longer matches the visible required dimension. Drop it, with the nominal and
+ * limits derived from it, so they are derived again from what the user sees. It is kept when a
+ * calculated column needs it and the visible text holds no usable dimension.
+ */
+export function clearHiddenSpecification(row: any, columns: any[] = []): void {
+  const hidden = String(row?.specification ?? "").trim();
+  if (!hidden || row.required_dimension === undefined || row.required_dimension === null) return;
+  if (!columns.some((c) => c?.id === "required_dimension")) return;
+  const showsNominal = columns.some(
+    (c) =>
+      c &&
+      !isPointNoCol(c) &&
+      (c.type === "nominal" ||
+        c.role === "NOMINAL" ||
+        c.role === "SPECIFICATION" ||
+        /^(specification|spec|nominal|nominal_value|std_spec|std_value)$/i.test(c.id || ""))
+  );
+  const shown = String(row.required_dimension).trim();
+  if (showsNominal || hidden === shown) return;
+
+  const needsNominal =
+    columns.some(
+      (c) =>
+        isCalculatedColumn(c) ||
+        ((c?.type === "status" || c?.role === "JUDGEMENT") && !c.isManualJudgement && c.judgementMode !== "manual")
+    ) || Object.keys(row.cellFormulas || row._cellFormulas || {}).length > 0;
+  if (needsNominal && !(shown && parseSpecification(shown).isValid)) return;
+
+  for (const key of [
+    "specification", "specificationText", "specification_text", "nominal", "nominal_value", "nom",
+    "lowerTolerance", "upperTolerance", "lower_tolerance", "upper_tolerance",
+    "lowerLimit", "upperLimit", "lower_limit", "upper_limit", "min_limit", "max_limit",
+  ]) {
+    delete row[key];
+  }
+}
+
+/**
+ * Snapshots typed values of deviation/error/avg columns that are not calculated, and returns
+ * a function that puts them back after calculated columns sync their shared aliases.
+ */
+function preserveManualValues(target: any, columns: any[]): () => void {
+  const manual = columns
+    .filter(
+      (c) =>
+        c &&
+        (/^(deviation|error|avg|average)$/.test(String(c.id || "")) ||
+          (c.type === "text" && /^(status|judgement|verdict)$/.test(String(c.id || "")))) &&
+        c.type !== "status" &&
+        c.role !== "JUDGEMENT" &&
+        !isCalculatedColumn(c) &&
+        !target.cellFormulas?.[c.id] &&
+        !target._cellFormulas?.[c.id]
+    )
+    .map((c) => ({ id: c.id, exists: c.id in target, value: target[c.id] }));
+  return () => {
+    for (const m of manual) {
+      if (m.exists) target[m.id] = m.value;
+      else delete target[m.id];
+    }
+  };
+}
+
+/**
  * Topologically sorts calculated and status columns based on dependsOn and formula references.
  * Resolves dependency chains: e.g. trials -> average -> deviation -> judgement.
  */
@@ -2889,6 +2967,16 @@ export function getTopologicallySortedColumns(columns: any[]): any[] {
         colType === "text" ||
         (!hasReadingsOrTrials && (colId === "error" || colLabel.includes("error"))));
     if (isExplicitNonCalc) return false;
+
+    const isStatusCol =
+      colType === "status" ||
+      colRole === "JUDGEMENT" ||
+      colId === "status" ||
+      colId === "judgement" ||
+      colLabel.includes("judge") ||
+      colLabel.includes("status");
+    // Manual columns keep the typed value, whatever they are named
+    if (!isStatusCol && !isCalculatedColumn(col)) return false;
 
     return (
       col.type === "formula" ||
@@ -3456,7 +3544,9 @@ export function evaluateCanvasRowFormulas(
 ): any {
   if (!row) return row;
   if (row.is_merged || row.isMerged) return row;
+  clearHiddenSpecification(row, columns);
   const newRow = { ...row };
+  const restoreManualValues = preserveManualValues(newRow, columns);
   const dec = tableDec;
 
   // 1. Synchronize trial aliases (supports t{n}, trial_{n}, reading_{n}, r{n}, col_{n})
@@ -3507,6 +3597,7 @@ export function evaluateCanvasRowFormulas(
 
   // 5. Evaluate columns in dependency order
   for (const col of calcCols) {
+    restoreManualValues();
     ctx = buildRowContext(newRow, columns, tableTol, dec, 0, tableNominal, rowIndex ?? 0, allRows);
     if (globalTablesContext) {
       Object.setPrototypeOf(ctx.valuesMap, globalTablesContext);
@@ -3792,6 +3883,7 @@ export function evaluateCanvasRowFormulas(
 
   // 6. Evaluate row-specific cell formulas (cellFormulas: { [colId]: formulaString })
   // Supports mixed columns where some rows are manual inputs and other rows have formulas.
+  restoreManualValues();
   if (newRow.cellFormulas && typeof newRow.cellFormulas === "object") {
     ctx = buildRowContext(newRow, columns, tableTol, dec, 0, tableNominal, rowIndex ?? 0, allRows);
     if (globalTablesContext) {
@@ -3865,6 +3957,8 @@ export function evaluateCanvasRowFormulas(
       newRow.judgement = "-";
     }
   }
+
+  restoreManualValues();
 
   // Also synchronize in-place for callers expecting mutation
   Object.assign(row, newRow);
@@ -3964,6 +4058,8 @@ export function tableHasJudgementColumn(tbl: any): boolean {
     const role = String(c?.role || "").toUpperCase();
     const id = String(c?.id || "").toLowerCase();
     const label = String(c?.label || "").toLowerCase();
+    // A free-text column is never a judgement just because its id is "status"
+    if (type === "text" && role !== "JUDGEMENT") return false;
     return (
       type === "status" ||
       role === "JUDGEMENT" ||

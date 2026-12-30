@@ -4894,7 +4894,10 @@ export default function CalibrationWizard() {
                       if (isSpecCol) {
                         const cellVal = isDescCol
                           ? (row[col.id] ?? row.description ?? "")
-                          : (row[col.id] ?? row.required_dimension ?? row.specification ?? "");
+                          : (row[col.id] ??
+                            (/actual|observed|measur/i.test(`${col.id} ${col.label || ""}`)
+                              ? ""
+                              : row.required_dimension ?? row.specification ?? ""));
                         return (
                           <td key={col.id} className="p-0.5 min-w-[130px]">
                             <Textarea
