@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import {
   CanvasBlock,
   TableGridBlock,
@@ -140,12 +140,18 @@ import {
 import { parseSpecification } from "@/lib/specificationParser";
 import {
   autoFillColumns,
-  countSpecLimitMismatches,
+  findSpecLimitMismatches,
   getSpecLimitKind,
+  mismatchRowNames,
   setSpecLimitAutoFill,
   syncSpecLimits,
 } from "@/lib/specLimitAutoFill";
 import { SpecAutoFillSwitch } from "@/components/calibration/SpecAutoFillSwitch";
+import {
+  LimitMismatchButton,
+  markLimitMismatch,
+  scrollToLimitMismatch,
+} from "@/components/calibration/SpecLimitMismatch";
 import {
   getEffectiveTableOrientation,
   getTableOrientationRecommendation,
@@ -1286,6 +1292,17 @@ export function CanvasTemplateEditor({
     markChanged(updated);
   };
 
+  // Limits that do not match their specification, for the yellow marks of each table
+  const limitMismatches = useMemo(() => {
+    const byTable = new Map<unknown, ReturnType<typeof findSpecLimitMismatches>>();
+    blocks.forEach((b) => {
+      (b.type === "split_row" ? b.children : [b]).forEach((table) => {
+        if (table.type === "table_grid") byTable.set(table, findSpecLimitMismatches(table, decimalPlaces ?? 3));
+      });
+    });
+    return byTable;
+  }, [blocks, decimalPlaces]);
+
   // Table header switch: fill MinTol / MaxTol from the specification
   const handleToggleSpecLimitAutoFill = (blockIdx: number, childIdx: number | null, enabled: boolean) => {
     const toggle = (table: any) => setSpecLimitAutoFill(table, enabled, decimalPlaces ?? 3);
@@ -1302,11 +1319,13 @@ export function CanvasTemplateEditor({
       return;
     }
     const target = childIdx === null ? updated[blockIdx] : (updated[blockIdx] as SplitRowBlock).children[childIdx];
-    const mismatches = countSpecLimitMismatches(target, decimalPlaces ?? 3);
-    if (mismatches > 0) {
-      toast.warning("Auto Min/Max is on", {
-        description: `${mismatches} row${mismatches === 1 ? " has" : "s have"} limits that do not match the specification. They were kept. Retype the specification to update them.`,
+    const mismatches = findSpecLimitMismatches(target, decimalPlaces ?? 3);
+    if (Object.keys(mismatches).length > 0) {
+      toast.warning(`Auto Min/Max is on. Check ${mismatchRowNames(target, mismatches)}`, {
+        description: "The limits marked yellow do not match the specification. They were kept. Retype the specification to update them.",
+        duration: 8000,
       });
+      scrollToLimitMismatch(`${blockIdx}-${childIdx ?? "main"}`);
     } else {
       toast.success("Auto Min/Max is on. Limits fill in from the specification.");
     }
@@ -3796,6 +3815,12 @@ export function CanvasTemplateEditor({
                                 onCheckedChange={(checked) => handleToggleSpecLimitAutoFill(index, null, checked)}
                               />
                             )}
+                            {Object.keys(limitMismatches.get(block) ?? {}).length > 0 && (
+                              <LimitMismatchButton
+                                rowNames={mismatchRowNames(block, limitMismatches.get(block))}
+                                tableKey={`${index}-main`}
+                              />
+                            )}
 
                             {onOpenTableConfig && (
                               <Button
@@ -4047,7 +4072,7 @@ export function CanvasTemplateEditor({
                                         width: `${hDataColWidth}px`,
                                         minWidth: `${hDataColWidth}px`,
                                       }}
-                                      className="relative group/hcol py-2.5 px-2 font-bold text-slate-900 dark:text-white select-none"
+                                      className={`relative group/hcol py-2.5 px-2 font-bold text-slate-900 dark:text-white select-none ${limitMismatches.get(block)?.[rIdx] ? "!bg-yellow-100 dark:!bg-yellow-900/50" : ""}`}
                                     >
                                       <div className="flex items-center justify-center gap-1">
                                         {showExcelCoordinates && (
@@ -4146,7 +4171,7 @@ export function CanvasTemplateEditor({
                                         )}
                                       </div>
                                     </td>
-                                    {block.rows.map((row, rIdx) => {
+                                    {block.rows.map((row, rIdx) => markLimitMismatch((() => {
                                       const hasCustomCellFormula = Boolean(row.cellFormulas?.[col.id]);
                                       const actualColIdx = block.columns.findIndex((c) => c.id === col.id);
                                       const targetColIdx = actualColIdx >= 0 ? actualColIdx : cIdx;
@@ -4851,7 +4876,7 @@ export function CanvasTemplateEditor({
                                           </button>
                                         </td>
                                       );
-                                    })}
+                                    })(), limitMismatches.get(block)?.[rIdx], col.id, `${index}-main`))}
                                   </tr>
                                 ))}
                               </tbody>
@@ -5268,7 +5293,7 @@ export function CanvasTemplateEditor({
                                       key={rIdx}
                                       className="divide-x divide-border hover:bg-muted/20 transition-colors group/row"
                                     >
-                                      {block.columns.map((col, cIdx) => {
+                                      {block.columns.map((col, cIdx) => markLimitMismatch((() => {
                                         if (coveredCells.has(`${rIdx}_${col.id}`)) {
                                           return null;
                                         }
@@ -6129,7 +6154,7 @@ export function CanvasTemplateEditor({
                                           </button>
                                         </td>
                                       );
-                                    })}
+                                    })(), limitMismatches.get(block)?.[rIdx], col.id, `${index}-main`))}
                                     </tr>
                                   );
                                 });
@@ -6625,6 +6650,13 @@ export function CanvasTemplateEditor({
                                           onCheckedChange={(checked) => handleToggleSpecLimitAutoFill(index, cIdx, checked)}
                                         />
                                       )}
+                                      {Object.keys(limitMismatches.get(child) ?? {}).length > 0 && (
+                                        <LimitMismatchButton
+                                          compact
+                                          rowNames={mismatchRowNames(child, limitMismatches.get(child))}
+                                          tableKey={`${index}-${cIdx}`}
+                                        />
+                                      )}
 
                                       {/* Child Table Orientation Toggle */}
                                       <div className="flex items-center bg-slate-200/80 dark:bg-slate-700/80 p-0.5 rounded-full border border-slate-300 dark:border-slate-600 text-xs">
@@ -6734,7 +6766,7 @@ export function CanvasTemplateEditor({
                                                       width: `${childDataColWidth}px`,
                                                       minWidth: `${childDataColWidth}px`,
                                                     }}
-                                                    className="relative group/chcol py-1.5 px-1 font-bold text-slate-900 dark:text-white select-none"
+                                                    className={`relative group/chcol py-1.5 px-1 font-bold text-slate-900 dark:text-white select-none ${limitMismatches.get(child)?.[rIdx] ? "!bg-yellow-100 dark:!bg-yellow-900/50" : ""}`}
                                                   >
                                                     <div className="flex items-center justify-center gap-1">
                                                       {showExcelCoordinates && (
@@ -6812,7 +6844,7 @@ export function CanvasTemplateEditor({
                                                       )}
                                                     </div>
                                                   </td>
-                                                  {child.rows.map((row, rIdx) => {
+                                                  {child.rows.map((row, rIdx) => markLimitMismatch((() => {
                                                     const hasCustomCellFormula = Boolean(row.cellFormulas?.[col.id]);
                                                     const actualColIdx = child.columns.findIndex((c) => c.id === col.id);
                                                     const targetColIdx = actualColIdx >= 0 ? actualColIdx : colDefIdx;
@@ -7393,7 +7425,7 @@ export function CanvasTemplateEditor({
                                                         </button>
                                                       </td>
                                                     );
-                                                  })}
+                                                  })(), limitMismatches.get(child)?.[rIdx], col.id, `${index}-${cIdx}`))}
                                                 </tr>
                                               ))}
                                             </tbody>
@@ -7869,7 +7901,7 @@ export function CanvasTemplateEditor({
                                                 key={rIdx}
                                                 className="divide-x divide-slate-300 dark:divide-slate-700 hover:bg-slate-50/50 group/row"
                                               >
-                                                {child.columns.map((col, colIdx) => {
+                                                {child.columns.map((col, colIdx) => markLimitMismatch((() => {
                                                   if (coveredCells.has(`${rIdx}_${col.id}`)) {
                                                     return null;
                                                   }
@@ -8607,7 +8639,7 @@ export function CanvasTemplateEditor({
                                                       </button>
                                                     </td>
                                                   );
-                                              })}
+                                              })(), limitMismatches.get(child)?.[rIdx], col.id, `${index}-${cIdx}`))}
                                             </tr>
                                           );
                                         });

@@ -152,16 +152,30 @@ export function setSpecLimitAutoFill(table: any, enabled: boolean, defaultDecima
   return next;
 }
 
-/** Counts rows holding a limit that differs from the one their specification gives. */
-export function countSpecLimitMismatches(table: any, defaultDecimals: number = 3): number {
-  const columns: any[] = Array.isArray(table?.columns) ? table.columns : [];
+/**
+ * Finds the limits that differ from the one their specification gives, while the table's switch is on.
+ * Returns the expected limits by row index, then column id.
+ */
+export function findSpecLimitMismatches(table: any, defaultDecimals: number = 3): Record<number, Record<string, string>> {
+  const columns = autoFillColumns(table) ?? [];
   const limitCols = columns.filter(getSpecLimitKind);
   const decimals = table?.decimal_places ?? defaultDecimals;
-  return (table?.rows ?? []).filter((row: any) => {
+  const mismatches: Record<number, Record<string, string>> = {};
+  (table?.rows ?? []).forEach((row: any, rowIndex: number) => {
     const blankLimits = Object.fromEntries(limitCols.map((c) => [c.id, ""]));
     const expected = fillBlankSpecLimits({ ...row, ...blankLimits }, columns, decimals);
-    return limitCols.some(
-      (c) => !isBlank(row[c.id]) && !isBlank(expected[c.id]) && Number(row[c.id]) !== Number(expected[c.id])
-    );
-  }).length;
+    for (const { id } of limitCols) {
+      if (isBlank(row[id]) || isBlank(expected[id]) || Number(row[id]) === Number(expected[id])) continue;
+      (mismatches[rowIndex] ??= {})[id] = expected[id];
+    }
+  });
+  return mismatches;
+}
+
+/** Names the mismatched rows by the number shown in the table, e.g. "rows 2, 3 and 5". */
+export function mismatchRowNames(table: any, mismatches: Record<number, unknown>): string {
+  const numbers = Object.keys(mismatches).map((i) => String(table.rows[Number(i)]?.point_number ?? Number(i) + 1));
+  if (numbers.length === 1) return `row ${numbers[0]}`;
+  const shown = numbers.length > 5 ? [...numbers.slice(0, 4), `${numbers.length - 4} more`] : numbers;
+  return `rows ${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}`;
 }

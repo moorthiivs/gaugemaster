@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { autoFillColumns, countSpecLimitMismatches, fillBlankSpecLimits, fillBlankSpecLimitsInBlocks, getSpecLimitKind, isRowToleranceColumn, setSpecLimitAutoFill, syncSpecLimits } from "./specLimitAutoFill";
+import { autoFillColumns, findSpecLimitMismatches, mismatchRowNames, fillBlankSpecLimits, fillBlankSpecLimitsInBlocks, getSpecLimitKind, isRowToleranceColumn, setSpecLimitAutoFill, syncSpecLimits } from "./specLimitAutoFill";
 import { applyPastedValuesToRows, mirrorSiblingTableSpecs } from "./tableClipboardHelper";
 import { evaluateCanvasRowFormulas } from "./formulaEngine";
 
@@ -207,13 +207,39 @@ test("turning the switch on fills blank cells only, turning it off keeps values"
   assert.deepEqual(limits(off.rows[0]), ["49.90", "50.050"]);
 });
 
-test("counts rows whose limits do not match the specification", () => {
-  const rows = [
-    { specification: "50±0.05", mintol: "49.95", maxtol: "50.050" }, // same value, other decimals
-    { specification: "60±0.1", mintol: "49.950", maxtol: "50.050" }, // both differ: one row
-    { specification: "50±0.05", mintol: "49.90" }, // typed over
-    { specification: "50±0.05" }, // blank
-    { specification: "50", mintol: "49.90", maxtol: "50.10" }, // no stated tolerance
-  ];
-  assert.equal(countSpecLimitMismatches(switchTable(true, rows), 3), 2);
+const mismatchRows = () => [
+  { point_number: 1, specification: "50±0.05", mintol: "49.95", maxtol: "50.050" }, // same value, other decimals
+  { point_number: 2, specification: "60±0.05", mintol: "49.950", maxtol: "50.050" }, // both differ
+  { point_number: 3, specification: "50±0.05", mintol: "49.90" }, // one typed over, one blank
+  { point_number: 4, specification: "50±0.05" }, // blank
+  { point_number: 5, specification: "50", mintol: "49.90", maxtol: "50.10" }, // no stated tolerance
+  { is_merged: true, specification: "60±0.05", mintol: "1", maxtol: "2" }, // statement row
+];
+
+test("finds each limit that does not match the specification, with the value expected", () => {
+  assert.deepEqual(findSpecLimitMismatches(switchTable(true, mismatchRows()), 3), {
+    1: { mintol: "59.950", maxtol: "60.050" },
+    2: { mintol: "49.950" },
+  });
+});
+
+test("reports no mismatch while the table switch is off", () => {
+  assert.deepEqual(findSpecLimitMismatches(switchTable(false, mismatchRows()), 3), {});
+  assert.deepEqual(findSpecLimitMismatches(switchTable(undefined, mismatchRows()), 3), {});
+});
+
+test("a mismatch is gone once the specification is retyped", () => {
+  const table = switchTable(true, [{ specification: "60±0.05", mintol: "49.950", maxtol: "50.050" }]);
+  syncSpecLimits(table.rows[0], autoFillColumns(table), "specification", "50±0.05", 3);
+  assert.deepEqual(findSpecLimitMismatches(table, 3), {});
+});
+
+test("names the mismatched rows by the number shown in the table", () => {
+  const rows = Array.from({ length: 9 }, (_, i) => ({ point_number: i + 11 }));
+  const named = (...indexes: number[]) => mismatchRowNames({ rows }, Object.fromEntries(indexes.map((i) => [i, {}])));
+  assert.equal(named(1), "row 12");
+  assert.equal(named(1, 3), "rows 12 and 14");
+  assert.equal(named(0, 1, 3), "rows 11, 12 and 14");
+  assert.equal(named(0, 1, 2, 3, 4, 5, 6), "rows 11, 12, 13, 14 and 3 more");
+  assert.equal(mismatchRowNames({ rows: [{}, {}] }, { 1: {} }), "row 2");
 });
