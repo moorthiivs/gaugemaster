@@ -72,7 +72,14 @@ export function parseSpecification(
   const cleanTarget = primaryTarget.replace(/\s*[\(\[].*?[\)\]]\s*$/, '').trim() || primaryTarget;
   const cleanTargetWithoutUnit =
     cleanTarget.replace(/\s*(?:mm|µm|um|micron|inch|in|deg|°)\s*$/i, '').trim() || cleanTarget;
-  const normalized = cleanTargetWithoutUnit.replace(/[–—]/g, '-').replace(/\s+/g, ' ');
+  const normalized = cleanTargetWithoutUnit
+    .replace(/[–—]/g, '-')
+    .replace(/／/g, '/')
+    // "50+/-0.05" is another way to write "50±0.05"
+    .replace(/\+\s*[\/\\]\s*-/g, '±')
+    // "50+0.05/0": a zero limit needs no sign
+    .replace(/([\/\\])\s*(0+(?:\.0+)?)$/, '$1+$2')
+    .replace(/\s+/g, ' ');
 
   // 1. Symmetric tolerance: e.g. "Shaft Dist 13±0.01", "50.0±0.005", "SR43.414±0.005", "Ø35±0.01"
   const symRegex = /^(?:(.+?)\s+)?(?:[ØRSR\s]*)(-?\d+(?:\.\d+)?)\s*±\s*(\d+(?:\.\d+)?)$/i;
@@ -1053,6 +1060,24 @@ export function isPointNoCol(col: any): boolean {
   );
 }
 
+/**
+ * MinTol / MaxTol style columns show the specification limits and are never readings.
+ * Keep in step with getSpecLimitKind in frontend/src/lib/specLimitAutoFill.ts.
+ */
+export function isSpecLimitColumn(col: any): boolean {
+  if (!col?.id || /^(lower|upper|min|max)_?limit$/i.test(String(col.id))) return false;
+  if (col.type === 'tolerance' || /tolerance|tolarance/i.test(col.label || '')) return false;
+  if (['formula', 'status', 'trial', 'nominal'].includes(col.type) || col.formula || col.customFormula) return false;
+  return [col.label, col.id].some((value) =>
+    /^((min|minimum|max|maximum)(tol|limit|spec|specification)|(tol|limit|spec)(min|minimum|max|maximum)|(lower|upper)(limit|spec))$/.test(
+      String(value ?? '')
+        .replace(/\(.*?\)|\[.*?\]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, ''),
+    ),
+  );
+}
+
 /** A free-text column is never a judgement just because its id or label says "status". */
 export function isJudgementColumn(c: any): boolean {
   if (!c) return false;
@@ -1213,6 +1238,7 @@ export function buildRowEvaluationContext(
     (c) =>
       c &&
       !isPointNoCol(c) &&
+      !isSpecLimitColumn(c) &&
       (c.type === 'tolerance' ||
         c.role === 'TOLERANCE' ||
         /^(tolerance|tol|tolarance)$/i.test(c.id || '') ||
@@ -1297,6 +1323,7 @@ export function buildRowEvaluationContext(
     (c) =>
       c &&
       !isPointNoCol(c) &&
+      !isSpecLimitColumn(c) &&
       c.type !== 'nominal' &&
       c.role !== 'NOMINAL' &&
       c.role !== 'SPECIFICATION' &&

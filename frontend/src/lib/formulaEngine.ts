@@ -2,6 +2,7 @@ import { HyperFormula } from "hyperformula";
 import { CalibrationPoint } from "@/types/calibration";
 import type { CalibrationCalculationModel } from "@/types/template";
 import { parseSpecification } from "./specificationParser";
+import { getSpecLimitKind } from "./specLimitAutoFill";
 
 export interface CustomColumn {
   id: string;
@@ -2386,6 +2387,7 @@ export function buildRowContext(
     (c) =>
       c &&
       !isPointNoCol(c) &&
+      !getSpecLimitKind(c) &&
       (c.type === "tolerance" ||
         c.role === "TOLERANCE" ||
         /^(tolerance|tol|tolarance)$/i.test(c.id || "") ||
@@ -2482,7 +2484,7 @@ export function buildRowContext(
 
   // Also check any column explicitly marked as trial or reading
   columns.forEach((col) => {
-    if (!col) return;
+    if (!col || getSpecLimitKind(col)) return;
     const cid = (col.id || "").toLowerCase().trim();
     const clabel = (col.label || "").toLowerCase().trim();
     if (
@@ -2527,6 +2529,7 @@ export function buildRowContext(
     (c) =>
       c &&
       !isPointNoCol(c) &&
+      !getSpecLimitKind(c) &&
       c.type !== "nominal" &&
       c.role !== "NOMINAL" &&
       c.role !== "SPECIFICATION" &&
@@ -2544,6 +2547,8 @@ export function buildRowContext(
   const measurementInputCols = columns.filter((c) => {
     if (!c || !c.id) return false;
     if (isPointNoCol(c)) return false;
+    // MinTol / MaxTol show the specification limits; they are never measurements
+    if (getSpecLimitKind(c)) return false;
     if (
       c.type === "nominal" ||
       c.role === "NOMINAL" ||
@@ -2750,7 +2755,7 @@ export function buildRowContext(
     const rawVal = row[col.id];
     const isTolCol =
       col.type === "tolerance" ||
-      col.role === "TOLERANCE" ||
+      (col.role === "TOLERANCE" && !getSpecLimitKind(col)) ||
       /^(tolerance|tol|tolarance)$/i.test(col.id || "") ||
       /tolerance|tolarance/i.test(col.label || "");
     const parsedTol = isTolCol ? parseToleranceValue(rawVal) : undefined;
@@ -3733,6 +3738,7 @@ export function evaluateCanvasRowFormulas(
             c.type !== "tolerance" &&
             c.role !== "TOLERANCE" &&
             !isPointNoCol(c) &&
+            !getSpecLimitKind(c) &&
             c.type !== "unit"
         );
       });

@@ -27,6 +27,7 @@ import { getEffectiveTableOrientation } from "@/lib/tableLayoutOptimizer";
 import { computeHeaderGroups, computeMatrix2DGrid, normalizeMatrixCell, getMatrixTotalCols } from "@/lib/matrixTableUtils";
 import { evaluateCanvasRowFormulas, evaluateAllCanvasBlocks, ensureTableKeys, buildGlobalTablesContext } from "@/lib/formulaEngine";
 import { parseSpecification } from "@/lib/specificationParser";
+import { autoFillColumns, fillBlankSpecLimitsInBlocks, getSpecLimitKind, isRowToleranceColumn, syncSpecLimits } from "@/lib/specLimitAutoFill";
 import { CANVAS_PRESETS, CanvasTemplatePreset } from "@/data/canvasPresets";
 import { getInstrument } from "@/lib/instrumentActions";
 import { formatNominalDisplay } from "@/components/calibration/CanvasTemplateEditor";
@@ -786,7 +787,7 @@ export default function CalibrationWizard() {
     });
     if (validTables.length === 0) return;
 
-        const mergeSpecIntoRow = (existingRow: any, s: any, columns: any[], tol: number, dec: number, tableUnit: string, tableNominal?: number | string) => {
+        const mergeSpecIntoRow = (existingRow: any, s: any, columns: any[], tol: number, dec: number, tableUnit: string, tableNominal?: number | string, autoFill = false) => {
       if (!s) return evaluateCanvasRowFormulas(existingRow, columns, tol, dec, tableNominal);
 
       const finalDesc = s.description ?? existingRow.description ?? "";
@@ -847,6 +848,16 @@ export default function CalibrationWizard() {
             mergedRow[col.id] = existingRow[col.id];
           }
         });
+
+        // The instrument may carry a different specification than the template: refresh the
+        // MinTol / MaxTol cells, unless the instrument has its own values for them
+        const ownLimits = columns.filter((c: any) => getSpecLimitKind(c) && String(s[c.id] ?? "").trim() !== "");
+        columns.forEach((col: any) => {
+          if (autoFill && col?.id && mergedRow[col.id] !== existingRow[col.id]) {
+            syncSpecLimits(mergedRow, columns, col.id, existingRow[col.id], dec);
+          }
+        });
+        ownLimits.forEach((c: any) => { mergedRow[c.id] = s[c.id]; });
       }
 
       return evaluateCanvasRowFormulas(mergedRow, columns, tol, dec, tableNominal);
@@ -891,7 +902,7 @@ export default function CalibrationWizard() {
       if (existingRows.length > 0) {
         primaryTable.rows = existingRows.map((existingRow: any, idx: number) => {
           const s = specs.find((sp: any) => sp.point_number === existingRow.point_number || sp.point_number === (idx + 1)) || specs[idx];
-                    return mergeSpecIntoRow(existingRow, s, primaryTable.columns, tol, dec, primaryTable.unit, primaryTable.nominal);
+                    return mergeSpecIntoRow(existingRow, s, primaryTable.columns, tol, dec, primaryTable.unit, primaryTable.nominal, primaryTable.auto_fill_spec_limits === true);
         });
       } else {
         primaryTable.rows = specs.map((s: any, idx: number) =>
@@ -921,7 +932,7 @@ export default function CalibrationWizard() {
             if (existingRows.length > 0) {
               tbl.rows = existingRows.map((existingRow: any, idx: number) => {
                 const s = matchingSpecs.find((sp: any) => sp.point_number === existingRow.point_number || sp.point_number === (idx + 1)) || matchingSpecs[idx];
-                                return mergeSpecIntoRow(existingRow, s, tbl.columns, tol, dec, tbl.unit, tbl.nominal);
+                                return mergeSpecIntoRow(existingRow, s, tbl.columns, tol, dec, tbl.unit, tbl.nominal, tbl.auto_fill_spec_limits === true);
               });
             } else {
               tbl.rows = matchingSpecs.map((s: any, idx: number) =>
@@ -2295,6 +2306,7 @@ export default function CalibrationWizard() {
         }
       });
 
+      if (!isEdit) fillBlankSpecLimitsInBlocks(sanitizedBlocks, tpl.decimal_places ?? 3);
       ensureTableKeys(sanitizedBlocks);
       const evaluatedBlocks = evaluateAllCanvasBlocks(sanitizedBlocks, { forceFull: true });
       initialSanitizedBlocks = evaluatedBlocks;
@@ -3602,12 +3614,7 @@ export default function CalibrationWizard() {
       ...(colId === "required_dimensions" || colId === "required_dimension" ? { required_dimensions: val, required_dimension: val } : {}),
     };
 
-    const isTolCol =
-      colId === "tolerance" ||
-      colId === "tol" ||
-      Boolean(targetTbl.columns?.some((c: any) => c && c.id === colId && (c.type === "tolerance" || /tolerance|tol/i.test(c.label || c.id || ""))));
-
-    if (isTolCol) {
+    if (isRowToleranceColumn(colId, targetTbl.columns)) {
       const parsedTol = val !== "" && !isNaN(Number(val)) ? parseFloat(String(val)) : val;
       row.tolerance = parsedTol;
       row.tol = parsedTol;
@@ -3649,6 +3656,8 @@ export default function CalibrationWizard() {
         }
       }
     }
+
+    syncSpecLimits(row, autoFillColumns(targetTbl), colId, targetTbl.rows[rowIndex]?.[colId], dec);
 
     // Clean stale sibling aliases if editing a trial/reading column
     const trialMatch = String(colId).match(/^(?:t|trial_|trial|reading_|reading|actual_|actual|observed_|observed|r|col_)?([1-9]|1[0-9]|20)$/i);
@@ -3731,6 +3740,7 @@ export default function CalibrationWizard() {
             }
           }
         }
+        syncSpecLimits(siblingRow, autoFillColumns(targetTbl), colId, targetTbl.rows[r]?.[colId], dec);
         targetTbl.rows[r] = siblingRow;
       }
     }
@@ -4034,9 +4044,11 @@ export default function CalibrationWizard() {
                       </span>
                     </td>
                     {(() => {
+                      // MinTol / MaxTol hold limits: never show or edit them as the row's +/- tolerance
+                      const isSpecLimitCol = Boolean(getSpecLimitKind(col));
                       const isToleranceCol =
                         col.type === "tolerance" ||
-                        col.role === "TOLERANCE" ||
+                        (col.role === "TOLERANCE" && !isSpecLimitCol) ||
                         col.semanticRole === "TOLERANCE" ||
                         /^(?:tolerance|tol)$/i.test(col.id || "") ||
                         /^(?:tolerance|tol)$/i.test(col.label || "");
@@ -4235,7 +4247,7 @@ export default function CalibrationWizard() {
                               ? row.error
                               : (col.type === "nominal" || col.id === "nominal"
                                 ? (row.nominal ?? row.nom ?? "")
-                                : (isToleranceCol || col.type === "tolerance" || col.id === "tolerance" || /tol/i.test(col.id) || /tol/i.test(col.label || "")
+                                : (!isSpecLimitCol && (isToleranceCol || col.type === "tolerance" || col.id === "tolerance" || /tol/i.test(col.id) || /tol/i.test(col.label || ""))
                                   ? (row.tolerance ?? "")
                                   : "")));
 
@@ -4300,7 +4312,7 @@ export default function CalibrationWizard() {
                                 }
                               }}
                               className="h-6 text-[11px] text-center font-mono font-semibold py-0 px-1 w-full min-w-[48px]"
-                              placeholder={isToleranceCol || col.type === "tolerance" || /tol/i.test(col.id) || /tol/i.test(col.label || "") ? "±Tol" : (colDec === 0 ? "0" : (0).toFixed(colDec))}
+                              placeholder={!isSpecLimitCol && (isToleranceCol || col.type === "tolerance" || /tol/i.test(col.id) || /tol/i.test(col.label || "")) ? "±Tol" : (colDec === 0 ? "0" : (0).toFixed(colDec))}
                             />
                           </td>
                         );
@@ -4942,9 +4954,11 @@ export default function CalibrationWizard() {
                         </td>
                       );
                     }
+                    // MinTol / MaxTol hold limits: never show or edit them as the row's +/- tolerance
+                    const isSpecLimitCol = Boolean(getSpecLimitKind(col));
                     const isToleranceCol =
                       col.type === "tolerance" ||
-                      col.role === "TOLERANCE" ||
+                      (col.role === "TOLERANCE" && !isSpecLimitCol) ||
                       col.semanticRole === "TOLERANCE" ||
                       /^(?:tolerance|tol)$/i.test(col.id || "") ||
                       /^(?:tolerance|tol)$/i.test(col.label || "");
@@ -5092,7 +5106,7 @@ export default function CalibrationWizard() {
                             ? row.error
                             : (col.type === "nominal" || col.id === "nominal"
                               ? (row.nominal ?? row.nom ?? "")
-                              : (isToleranceCol || col.type === "tolerance" || col.id === "tolerance" || /tol/i.test(col.id) || /tol/i.test(col.label || "")
+                              : (!isSpecLimitCol && (isToleranceCol || col.type === "tolerance" || col.id === "tolerance" || /tol/i.test(col.id) || /tol/i.test(col.label || ""))
                                 ? (row.tolerance ?? "")
                                 : "")));
 
@@ -5153,7 +5167,7 @@ export default function CalibrationWizard() {
                               }
                             }}
                             className="h-6 text-[11px] text-center font-mono font-semibold py-0 px-1"
-                            placeholder={isToleranceCol || col.type === "tolerance" || /tol/i.test(col.id) || /tol/i.test(col.label || "") ? "±Tol" : (colDec === 0 ? "0" : (0).toFixed(colDec))}
+                            placeholder={!isSpecLimitCol && (isToleranceCol || col.type === "tolerance" || /tol/i.test(col.id) || /tol/i.test(col.label || "")) ? "±Tol" : (colDec === 0 ? "0" : (0).toFixed(colDec))}
                           />
                         </td>
                       );

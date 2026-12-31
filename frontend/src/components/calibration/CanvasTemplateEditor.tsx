@@ -139,6 +139,14 @@ import {
 } from "@/lib/formulaEngine";
 import { parseSpecification } from "@/lib/specificationParser";
 import {
+  autoFillColumns,
+  countSpecLimitMismatches,
+  getSpecLimitKind,
+  setSpecLimitAutoFill,
+  syncSpecLimits,
+} from "@/lib/specLimitAutoFill";
+import { SpecAutoFillSwitch } from "@/components/calibration/SpecAutoFillSwitch";
+import {
   getEffectiveTableOrientation,
   getTableOrientationRecommendation,
 } from "@/lib/tableLayoutOptimizer";
@@ -1278,6 +1286,32 @@ export function CanvasTemplateEditor({
     markChanged(updated);
   };
 
+  // Table header switch: fill MinTol / MaxTol from the specification
+  const handleToggleSpecLimitAutoFill = (blockIdx: number, childIdx: number | null, enabled: boolean) => {
+    const toggle = (table: any) => setSpecLimitAutoFill(table, enabled, decimalPlaces ?? 3);
+    const updated = blocks.map((b, i) => {
+      if (i !== blockIdx) return b;
+      if (childIdx === null) return toggle(b);
+      const split = b as SplitRowBlock;
+      return { ...split, children: split.children.map((c, j) => (j === childIdx ? toggle(c) : c)) };
+    });
+    markChanged(enabled ? evaluateAllCanvasBlocks(updated, { forceFull: true }) : updated);
+
+    if (!enabled) {
+      toast.success("Auto Min/Max is off. Existing values are kept.");
+      return;
+    }
+    const target = childIdx === null ? updated[blockIdx] : (updated[blockIdx] as SplitRowBlock).children[childIdx];
+    const mismatches = countSpecLimitMismatches(target, decimalPlaces ?? 3);
+    if (mismatches > 0) {
+      toast.warning("Auto Min/Max is on", {
+        description: `${mismatches} row${mismatches === 1 ? " has" : "s have"} limits that do not match the specification. They were kept. Retype the specification to update them.`,
+      });
+    } else {
+      toast.success("Auto Min/Max is on. Limits fill in from the specification.");
+    }
+  };
+
   // Canvas Viewport Width Mode: "fit" (100% full width), "wide" (1240px landscape sheet), "standard" (860px A4 portrait)
   const [canvasWidthMode, setCanvasWidthMode] = useState<
     "fit" | "wide" | "standard"
@@ -1594,7 +1628,7 @@ export function CanvasTemplateEditor({
     const isTolCol =
       colId === "tolerance" ||
       targetCol?.type === "tolerance" ||
-      targetCol?.role === "TOLERANCE" ||
+      (targetCol?.role === "TOLERANCE" && !getSpecLimitKind(targetCol)) ||
       colId === "tol";
 
     const isBlank = val === "" || val === null || val === undefined;
@@ -1728,6 +1762,8 @@ export function CanvasTemplateEditor({
       }
     }
 
+    syncSpecLimits(updatedRow, autoFillColumns(block), colId, currentRow[colId], dec);
+
     const hasCrossTable = canvasHasCrossTableFormulas(blocks);
     const globalContext = hasCrossTable ? buildGlobalTablesContext(blocks) : undefined;
     const evaluatedRow = evaluateCanvasRowFormulas(
@@ -1838,7 +1874,7 @@ export function CanvasTemplateEditor({
     const isTolCol =
       colId === "tolerance" ||
       targetCol?.type === "tolerance" ||
-      targetCol?.role === "TOLERANCE" ||
+      (targetCol?.role === "TOLERANCE" && !getSpecLimitKind(targetCol)) ||
       colId === "tol";
 
     const isBlank = val === "" || val === null || val === undefined;
@@ -1921,6 +1957,8 @@ export function CanvasTemplateEditor({
         }
       }
     }
+
+    syncSpecLimits(updatedRow, autoFillColumns(child), colId, currentRow[colId], dec);
 
     const hasCrossTable = canvasHasCrossTableFormulas(blocks);
     const globalContext = hasCrossTable ? buildGlobalTablesContext(blocks) : undefined;
@@ -2688,6 +2726,7 @@ export function CanvasTemplateEditor({
             decimalPlaces: currentTable.decimal_places ?? decimalPlaces,
       autoExpand,
       tableNominal: currentTable.nominal,
+      autoFillSpecLimits: currentTable.auto_fill_spec_limits,
     });
 
     if (childIdx !== null) {
@@ -2742,6 +2781,7 @@ export function CanvasTemplateEditor({
         decimalPlaces: table.decimal_places ?? decimalPlaces,
         autoExpand: true,
         tableNominal: table.nominal,
+        autoFillSpecLimits: table.auto_fill_spec_limits,
       });
 
       if (childIdx !== null) {
@@ -2789,7 +2829,8 @@ export function CanvasTemplateEditor({
       targetChild.columns,
       targetChild.tolerance ?? defaultTolerance,
       targetChild.decimal_places ?? decimalPlaces,
-      targetChild.unit || defaultUnit
+      targetChild.unit || defaultUnit,
+      targetChild.auto_fill_spec_limits
     );
 
     const updatedChildren = split.children.map((c, i) =>
@@ -3749,6 +3790,12 @@ export function CanvasTemplateEditor({
                               Decimal Places:{" "}
                               {block.decimal_places ?? decimalPlaces ?? 3}
                             </Badge>
+                            {((block as TableGridBlock).columns || []).some((col) => getSpecLimitKind(col)) && (
+                              <SpecAutoFillSwitch
+                                checked={(block as TableGridBlock).auto_fill_spec_limits === true}
+                                onCheckedChange={(checked) => handleToggleSpecLimitAutoFill(index, null, checked)}
+                              />
+                            )}
 
                             {onOpenTableConfig && (
                               <Button
@@ -6571,6 +6618,13 @@ export function CanvasTemplateEditor({
                                       >
                                         Dec: {child.decimal_places ?? decimalPlaces}
                                       </Badge>
+                                      {(child.columns || []).some((col) => getSpecLimitKind(col)) && (
+                                        <SpecAutoFillSwitch
+                                          compact
+                                          checked={child.auto_fill_spec_limits === true}
+                                          onCheckedChange={(checked) => handleToggleSpecLimitAutoFill(index, cIdx, checked)}
+                                        />
+                                      )}
 
                                       {/* Child Table Orientation Toggle */}
                                       <div className="flex items-center bg-slate-200/80 dark:bg-slate-700/80 p-0.5 rounded-full border border-slate-300 dark:border-slate-600 text-xs">

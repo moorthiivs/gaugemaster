@@ -146,6 +146,8 @@ export interface TableGridBlock {
   default_nominal?: number | string;
   tolerance?: number;
   decimal_places?: number;
+  /** Fill MinTol / MaxTol from the specification. Off unless set to true. */
+  auto_fill_spec_limits?: boolean;
   toleranceType?: "symmetric" | "asymmetric" | "mixed" | "row_specific";
   calculationModel?: CalibrationCalculationModel;
   tableSemanticSummary?: string;

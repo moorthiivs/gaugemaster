@@ -13,6 +13,19 @@ import {
 
 describe('Authoritative Metrology & Formula Engine (Backend)', () => {
   describe('Specification Parser', () => {
+    it.each([
+      ['50+/-0.05', 49.95, 50.05],
+      ['50 +/- 0.05 mm', 49.95, 50.05],
+      ['50+0.05/0', 50, 50.05],
+      ['50-0.05/0', 49.95, 50],
+    ])('parses %s', (text, lower, upper) => {
+      const parsed = parseSpecification(text);
+      expect(parsed.isValid).toBe(true);
+      expect(parsed.nominal).toBe(50);
+      expect(parsed.lowerLimit).toBe(lower);
+      expect(parsed.upperLimit).toBe(upper);
+    });
+
     it('should parse symmetric tolerance (13±0.01)', () => {
       const parsed = parseSpecification('Shaft Dist 13±0.01');
       expect(parsed.isValid).toBe(true);
@@ -713,5 +726,20 @@ describe('Authoritative Metrology & Formula Engine (Backend)', () => {
       expect(verdict('0.010')).toBe('PASS');
       expect(verdict('-0.011')).toBe('FAIL');
     });
+  });
+
+  it('does not read a Maxtol limit with the TOLERANCE role as a +/- band', () => {
+    const columns = [
+      { id: 'specification', label: 'Specification', type: 'text', role: 'NOMINAL' },
+      { id: 'mintol', label: 'MinTol', type: 'text', role: 'INPUT' },
+      { id: 'maxtol', label: 'Maxtol', type: 'text', role: 'TOLERANCE' },
+      { id: 'actual_dimension', label: 'Actual Dimension', type: 'reading', role: 'READING' },
+      { id: 'judgement', label: 'JUDGEMENT', type: 'status', role: 'JUDGEMENT' },
+    ];
+    const verdict = (actual: string) =>
+      recalculateCalibrationLayoutBlocks([
+        { type: 'table_grid', tolerance: 0.02, decimal_places: 3, columns, rows: [{ specification: '50±0.05', mintol: '49.950', maxtol: '50.050', actual_dimension: actual }] },
+      ]).layoutBlocks[0].rows[0].judgement;
+    expect(['50.04', '50.06', '60', '49.94'].map(verdict)).toEqual(['PASS', 'FAIL', 'FAIL', 'FAIL']);
   });
 });

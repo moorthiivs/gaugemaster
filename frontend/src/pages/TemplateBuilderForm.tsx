@@ -124,6 +124,7 @@ import { PreSaveAuditModal } from "@/components/calibration/template-management/
 import { AddColumnModal } from "@/components/calibration/template-management/AddColumnModal";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { ensureTableKeys, evaluateAllCanvasBlocks } from "@/lib/formulaEngine";
+import { fillBlankSpecLimitsInBlocks } from "@/lib/specLimitAutoFill";
 
 export default function TemplateBuilderForm() {
   useSEO({
@@ -1146,7 +1147,10 @@ export default function TemplateBuilderForm() {
         }
 
         if (tpl.layout_blocks && tpl.layout_blocks.length > 0) {
-          const evaluatedBlocks = evaluateAllCanvasBlocks(tpl.layout_blocks, { forceFull: true });
+          const evaluatedBlocks = evaluateAllCanvasBlocks(
+            fillBlankSpecLimitsInBlocks(tpl.layout_blocks, tpl.decimal_places ?? 3),
+            { forceFull: true },
+          );
           setLayoutBlocks(evaluatedBlocks);
         } else if (tpl.calibration_points && tpl.calibration_points.length > 0) {
           // Backward compatibility: automatically convert legacy flat calibration points into a visual canvas table_grid block

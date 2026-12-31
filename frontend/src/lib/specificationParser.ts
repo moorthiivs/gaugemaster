@@ -17,6 +17,8 @@ export interface StructuredSpecification {
   isValid: boolean;
   isMaxLimit?: boolean;
   isMinLimit?: boolean;
+  /** The text is a bare dimension: the tolerance is the caller's default, not a stated one. */
+  isPlainNominal?: boolean;
 }
 
 /**
@@ -74,6 +76,11 @@ export function parseSpecification(
 
   const normalized = cleanTargetWithoutUnit
     .replace(/[–—]/g, "-")
+    .replace(/／/g, "/")
+    // "50+/-0.05" is another way to write "50±0.05"
+    .replace(/\+\s*[\/\\]\s*-/g, "±")
+    // "50+0.05/0": a zero limit needs no sign
+    .replace(/([\/\\])\s*(0+(?:\.0+)?)$/, "$1+$2")
     .replace(/\s+/g, " ");
 
   // 1. PATTERN A: Symmetric tolerance: e.g. "Shaft Dist 13±0.01", "50.0±0.005", "SR43.414±0.005", "Ø35±0.01"
@@ -294,6 +301,7 @@ export function parseSpecification(
         unit: defaultUnit,
         decimalPrecision: dec,
         isValid: true,
+        isPlainNominal: true,
       };
     }
   }

@@ -7,6 +7,7 @@ import {
 } from "@/types/template";
 import { evaluateCanvasRowFormulas } from "@/lib/formulaEngine";
 import { parseSpecification } from "@/lib/specificationParser";
+import { fillBlankSpecLimits, syncSpecLimits } from "@/lib/specLimitAutoFill";
 
 export interface PasteValuesOptions {
   rows: CanvasRowData[];
@@ -19,6 +20,8 @@ export interface PasteValuesOptions {
   decimalPlaces?: number;
   autoExpand?: boolean;
   tableNominal?: number | string;
+  /** The table's auto-fill switch; off unless true. */
+  autoFillSpecLimits?: boolean;
 }
 
 export interface PasteResult {
@@ -83,6 +86,7 @@ export function applyPastedValuesToRows(options: PasteValuesOptions): PasteResul
     decimalPlaces = 3,
     autoExpand = true,
     tableNominal,
+    autoFillSpecLimits = false,
   } = options;
 
   const values = parseClipboardValues(clipboardText);
@@ -135,6 +139,7 @@ export function applyPastedValuesToRows(options: PasteValuesOptions): PasteResul
     }
 
     // Set value on target column
+    const previousVal = targetRow[colId];
     targetRow[colId] = rawVal;
 
     // Set canonical properties based on colId or column type
@@ -201,6 +206,8 @@ export function applyPastedValuesToRows(options: PasteValuesOptions): PasteResul
         targetRow.upperLimit = parsedSpec.upperLimit;
       }
     }
+
+    if (autoFillSpecLimits) syncSpecLimits(targetRow, columns, colId, previousVal, dec);
 
     // Re-evaluate formulas (e.g. error = reading - nominal, Judgement = PASS/FAIL)
     const evaluated = evaluateCanvasRowFormulas(targetRow, columns, tol, dec, tableNominal);
@@ -316,7 +323,8 @@ export function mirrorSiblingTableSpecs(
   targetColumns: CanvasColumnDef[],
   defaultTolerance: number = 0.01,
   decimalPlaces: number = 3,
-  unit: string = "mm"
+  unit: string = "mm",
+  autoFillSpecLimits: boolean = false
 ): { updatedRows: CanvasRowData[]; count: number } {
   const result: CanvasRowData[] = targetRows.map((r) => ({ ...r }));
   const tol = defaultTolerance;
@@ -350,8 +358,12 @@ export function mirrorSiblingTableSpecs(
       tRow["description"] = sRow.description;
     }
     if (sRow.specification !== undefined) {
+      const previousSpec = tRow.specification;
       tRow.specification = sRow.specification;
       tRow["specification"] = sRow.specification;
+      if (autoFillSpecLimits && previousSpec !== sRow.specification) {
+        syncSpecLimits(tRow, targetColumns, "specification", previousSpec, dec);
+      }
     }
     if (sRow.tolerance !== undefined) {
       tRow.tolerance = sRow.tolerance;
@@ -361,6 +373,8 @@ export function mirrorSiblingTableSpecs(
     if (sRow.upper_limit !== undefined) tRow.upper_limit = sRow.upper_limit;
     if (sRow.lower_tolerance !== undefined) tRow.lower_tolerance = sRow.lower_tolerance;
     if (sRow.upper_tolerance !== undefined) tRow.upper_tolerance = sRow.upper_tolerance;
+
+    if (autoFillSpecLimits) fillBlankSpecLimits(tRow, targetColumns, dec);
 
     // Re-evaluate target table formulas
     const evaluated = evaluateCanvasRowFormulas(tRow, targetColumns, tol, dec);
