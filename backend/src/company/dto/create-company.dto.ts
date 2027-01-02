@@ -28,18 +28,20 @@ export class CreateCompanyDto {
     industry?: string;
 
     @ApiProperty({
-        description: 'ID of the user registering this company',
-        example: 'uuid-of-user',
+        description: 'Ignored: the company is always registered for the logged-in user',
+        required: false,
     })
+    @IsOptional()
     @IsUUID()
-    registeredUserId: string;
+    registeredUserId?: string;
 
     @ApiProperty({
-        description: 'Email of the user registering this company',
-        example: 'admin@company.com',
+        description: 'Ignored: the email of the logged-in user is used',
+        required: false,
     })
+    @IsOptional()
     @IsEmail()
-    registeredEmail: string;
+    registeredEmail?: string;
 
     @ApiProperty({
         description: 'Role of the registered user in the company',

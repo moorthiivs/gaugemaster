@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Injectable, UnauthorizedException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Company } from './entities/company.entity';
@@ -18,7 +18,18 @@ export class CompanyService {
     private readonly userRepository: Repository<User>,
   ) { }
 
-  async create(createCompanyDto: CreateCompanyDto): Promise<Company> {
+  async create(createCompanyDto: CreateCompanyDto, userId: string): Promise<Company> {
+    const owner = await this.userRepository.findOne({ where: { id: userId } });
+    if (!owner) {
+      throw new UnauthorizedException('User not found');
+    }
+    if (owner.isSuperAdmin) {
+      throw new ForbiddenException('A super admin creates companies from the super admin page');
+    }
+    if (owner.companyId) {
+      throw new ConflictException('You already belong to a company');
+    }
+
     const now = new Date();
     const defaultExpiry = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000); // Default 30-day trial
 
@@ -27,7 +38,13 @@ export class CompanyService {
       accessStatus: 'time_limited',
       accessStartDate: now,
       accessExpiryDate: defaultExpiry,
-      ...createCompanyDto,
+      companyName: createCompanyDto.companyName,
+      companySize: createCompanyDto.companySize,
+      industry: createCompanyDto.industry,
+      role: createCompanyDto.role,
+      // Always the caller: never an id or email sent in the request
+      registeredUserId: owner.id,
+      registeredEmail: owner.email,
     });
 
     // 2. Save to generate company.id
@@ -58,7 +75,8 @@ export class CompanyService {
     } as any;
   }
 
-  async findAll(): Promise<Company[]> {
-    return this.companyRepository.find();
+  /** Without a companyId (super admin only) every company is returned. */
+  async findAll(companyId?: string): Promise<Company[]> {
+    return this.companyRepository.find(companyId ? { where: { id: companyId } } : undefined);
   }
 }
