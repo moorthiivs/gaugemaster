@@ -6,6 +6,7 @@ import {
     BadRequestException,
     OnApplicationBootstrap,
 } from '@nestjs/common';
+import { resolveInstrumentSort } from './instrument-sort';
 import { Instrument } from './instrument.entity';
 import { CalibrationHistory } from './calibration-history.entity';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -477,10 +478,8 @@ export class InstrumentsService implements OnApplicationBootstrap {
         }
 
         // Determine sort order
-        let orderOption: any = { sino: sortOrder || 'ASC' };
-        if (sortBy && sortBy !== 'sino') {
-            orderOption = { [sortBy]: sortOrder || 'ASC' };
-        }
+        const sort = resolveInstrumentSort(sortBy, sortOrder);
+        const orderOption: any = { [sort.column]: sort.direction };
 
         const [data, total] = await this.instrumentRepository.findAndCount({
             where: finalWhere,
@@ -587,11 +586,8 @@ export class InstrumentsService implements OnApplicationBootstrap {
             );
         }
 
-        if (filters.sortBy && filters.sortBy !== 'sino') {
-            query.orderBy(`instrument.${filters.sortBy}`, filters.sortOrder || 'ASC');
-        } else {
-            query.orderBy('instrument.sino', filters.sortOrder || 'ASC');
-        }
+        const sort = resolveInstrumentSort(filters.sortBy, filters.sortOrder);
+        query.orderBy(`instrument.${sort.column}`, sort.direction);
 
         const total = await query.getCount();
         const data = await query
