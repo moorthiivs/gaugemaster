@@ -9,13 +9,14 @@ import {
   Query,
   Req,
   UseGuards,
-  ForbiddenException,
 } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import { RolesService } from './roles.service';
 import { RolePermissions } from './role.entity';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { RequirePermission } from '../auth/require-permission.decorator';
+import { TenantRecord } from '../common/tenant.decorators';
+import { Role } from './role.entity';
 
 @UseGuards(AuthGuard('jwt'), PermissionsGuard)
 @Controller(['api/roles', 'roles'])
@@ -30,6 +31,7 @@ export class RolesController {
   }
 
   @Get(':id')
+  @TenantRecord(Role, { allowShared: true })
   async findOne(@Param('id') id: string) {
     return this.rolesService.findOne(id);
   }
@@ -54,7 +56,9 @@ export class RolesController {
     });
   }
 
+  // System roles may be edited: the service then makes a private copy for the company
   @Patch(':id')
+  @TenantRecord(Role, { allowShared: true })
   @RequirePermission('users', 'edit')
   async update(
     @Param('id') id: string,
@@ -69,9 +73,6 @@ export class RolesController {
   ) {
     const existing = await this.rolesService.findOne(id);
     const user = req.user || {};
-    if (!user.isSuperAdmin && existing.companyId && user.companyId && existing.companyId !== user.companyId) {
-      throw new ForbiddenException('Cannot modify role outside your company');
-    }
     const effectiveCompanyId = user.isSuperAdmin ? (body.companyId || existing.companyId) : user.companyId;
     return this.rolesService.update(id, {
       ...body,
@@ -80,13 +81,9 @@ export class RolesController {
   }
 
   @Delete(':id')
+  @TenantRecord(Role)
   @RequirePermission('users', 'delete')
-  async remove(@Param('id') id: string, @Req() req: any) {
-    const existing = await this.rolesService.findOne(id);
-    const user = req.user || {};
-    if (!user.isSuperAdmin && existing.companyId && user.companyId && existing.companyId !== user.companyId) {
-      throw new ForbiddenException('Cannot delete role outside your company');
-    }
+  async remove(@Param('id') id: string) {
     return this.rolesService.remove(id);
   }
 }

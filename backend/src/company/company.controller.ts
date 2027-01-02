@@ -6,6 +6,7 @@ import { CompanyService } from './company.service';
 import { CreateCompanyDto } from './dto/create-company.dto';
 import { ApiTags } from '@nestjs/swagger';
 import { resolveCompanyScope } from '../common/tenant';
+import { AllowWithoutCompany } from '../common/tenant.decorators';
 
 @ApiTags('api/company')
 @Controller('api/company')
@@ -14,6 +15,7 @@ export class CompanyController {
 
   /** Onboarding: the logged-in user registers their own company. */
   @Post('register')
+  @AllowWithoutCompany()
   @UseGuards(AuthGuard('jwt'))
   create(@Body() createCompanyDto: CreateCompanyDto, @Req() req: any) {
     return this.companyService.create(createCompanyDto, req.user.userId);

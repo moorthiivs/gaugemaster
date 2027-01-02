@@ -2,6 +2,7 @@ import { Controller, Get, Post, Delete, Param, Body, Query, Req, UseGuards, Forb
 import { AuthGuard } from '@nestjs/passport';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { RequirePermission } from '../auth/require-permission.decorator';
+import { TenantRecord } from '../common/tenant.decorators';
 import { ValidationService } from './validation.service';
 import { ValidationRule } from './validation-rule.entity';
 
@@ -51,6 +52,7 @@ export class ValidationController {
   }
 
   @Delete('custom-field/:id')
+  @TenantRecord(ValidationRule)
   @RequirePermission('settings', 'edit')
   async deleteCustomField(@Param('id') id: string) {
     return await this.validationService.deleteCustomField(id);

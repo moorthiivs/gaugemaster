@@ -9,7 +9,9 @@ import { join } from 'path';
 import * as express from 'express';
 import compression from 'compression';
 import type { Request, Response, NextFunction } from 'express';
-import { uploadsAuthMiddleware } from './uploads/uploads-auth.middleware';
+import { DataSource } from 'typeorm';
+import { createUploadsAuthMiddleware } from './uploads/uploads-auth.middleware';
+import { createUploadAccessCheck } from './uploads/upload-access';
 import { MulterExceptionFilter } from './common/filters/multer-exception.filter';
 
 // Set process timezone to UTC to ensure correct database date parsing
@@ -92,6 +94,7 @@ async function bootstrap() {
   // Serve frontend static files
   app.use(express.static(join(__dirname, 'public')));
   // Secure static file serving for uploads (protecting certificates, diagrams, instructions)
+  const uploadsAuthMiddleware = createUploadsAuthMiddleware(createUploadAccessCheck(app.get(DataSource)));
   app.use('/uploads', uploadsAuthMiddleware, express.static(join(process.cwd(), 'uploads')));
 
   // SPA fallback for non-API routes

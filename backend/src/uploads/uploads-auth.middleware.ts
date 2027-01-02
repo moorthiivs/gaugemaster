@@ -5,15 +5,19 @@ import * as jwt from 'jsonwebtoken';
 /**
  * Creates an Express middleware to protect the /uploads directory.
  * - Protects confidential calibration certificates, gauge diagrams, work instructions, and procedures.
+ * - A file is only served to the company that owns it (`canAccess`).
  * - Enforces path-traversal protection.
  * - Allows public access only to /logos for company branding.
  * - Accepts JWT via Authorization header ('Bearer <token>') or ?token=<token> query parameter (for img/iframe/window.open).
  * - Enforces Content-Security-Policy: script-src 'none' to mitigate SVG stored XSS.
  */
-export function createUploadsAuthMiddleware(jwtSecretOverride?: string) {
+export function createUploadsAuthMiddleware(
+  canAccess: (userId: string, filePath: string) => Promise<boolean>,
+  jwtSecretOverride?: string,
+) {
   const uploadRoot = path.resolve(process.cwd(), 'uploads');
 
-  return (req: Request, res: Response, next: NextFunction) => {
+  return async (req: Request, res: Response, next: NextFunction) => {
     const rawPath = req.path || '/';
 
     // 1. Path traversal defense
@@ -75,8 +79,25 @@ export function createUploadsAuthMiddleware(jwtSecretOverride?: string) {
 
     const secret = configuredSecret || 'gaugemaster';
 
+    let decoded: any;
     try {
-      const decoded = jwt.verify(token, secret);
+      decoded = jwt.verify(token, secret);
+    } catch {
+      return res.status(401).json({
+        statusCode: 401,
+        error: 'Unauthorized',
+        message: 'Invalid or expired authentication token for file access.',
+      });
+    }
+
+    try {
+      if (!(await canAccess(decoded.sub, '/uploads' + decodeURIComponent(posixPath)))) {
+        return res.status(403).json({
+          statusCode: 403,
+          error: 'Forbidden',
+          message: 'You do not have access to this file.',
+        });
+      }
       (req as any).user = decoded;
 
       // Add defensive security headers
@@ -86,14 +107,8 @@ export function createUploadsAuthMiddleware(jwtSecretOverride?: string) {
       res.setHeader('Cache-Control', 'private, no-cache, no-store, must-revalidate');
       res.setHeader('Content-Security-Policy', "default-src 'self' data: blob:; script-src 'none'; object-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:;");
       return next();
-    } catch {
-      return res.status(401).json({
-        statusCode: 401,
-        error: 'Unauthorized',
-        message: 'Invalid or expired authentication token for file access.',
-      });
+    } catch (error) {
+      return next(error);
     }
   };
 }
-
-export const uploadsAuthMiddleware = createUploadsAuthMiddleware();

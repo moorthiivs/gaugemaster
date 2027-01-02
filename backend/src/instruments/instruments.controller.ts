@@ -10,6 +10,9 @@ import { BulkUpdatePreviewDto, BulkUpdateExecuteDto } from '../dto/bulk-update.d
 import { GoogleDriveService } from '../backup/google-drive.service';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { RequirePermission } from '../auth/require-permission.decorator';
+import { resolveCompanyScope } from '../common/tenant';
+import { TenantRecord } from '../common/tenant.decorators';
+import { Instrument } from './instrument.entity';
 
 @UseGuards(AuthGuard('jwt'), PermissionsGuard)
 @Controller('api/instruments')
@@ -18,6 +21,13 @@ export class InstrumentsController {
         private readonly instrumentsService: InstrumentsService,
         private readonly googleDriveService: GoogleDriveService
     ) { }
+
+    /** New instruments belong to the caller and the caller's company, whatever the request says. */
+    private setOwner(dto: CreateInstrumentDto, user: any) {
+        if (user?.isSuperAdmin) return;
+        dto.companyId = resolveCompanyScope(user)!;
+        dto.created_by = user.userId;
+    }
 
 
     @Get()
@@ -95,12 +105,14 @@ export class InstrumentsController {
 
 
     @Get(':id/history')
+    @TenantRecord(Instrument)
     @RequirePermission('instruments', 'view')
     async getHistory(@Param('id') id: string) {
         return this.instrumentsService.getHistory(id);
     }
 
     @Delete(':id/history/:historyId')
+    @TenantRecord(Instrument)
     @RequirePermission('instruments', 'delete')
     async deleteHistory(
         @Param('id') id: string,
@@ -110,43 +122,32 @@ export class InstrumentsController {
     }
 
     @Get(':id')
+    @TenantRecord(Instrument)
     @RequirePermission('instruments', 'view')
-    async findOne(@Param('id') id: string, @Req() req: any) {
-        const inst = await this.instrumentsService.findOne(id);
-        const user = req.user || {};
-        if (!user.isSuperAdmin && inst.companyId && user.companyId && inst.companyId !== user.companyId) {
-            throw new ForbiddenException('Access denied to instrument outside your company');
-        }
-        return inst;
+    async findOne(@Param('id') id: string) {
+        return this.instrumentsService.findOne(id);
     }
 
     @Post()
     @RequirePermission('instruments', 'create')
     create(@Body() createInstrumentDto: CreateInstrumentDto, @Req() req: any) {
-        const user = req.user || {};
-        if (!user.isSuperAdmin && user.companyId) {
-            createInstrumentDto.companyId = user.companyId;
-        }
+        this.setOwner(createInstrumentDto, req.user);
         return this.instrumentsService.create(createInstrumentDto);
     }
 
     @Patch(':id')
     @Put(':id')
+    @TenantRecord(Instrument)
     @RequirePermission('instruments', 'edit')
     async update(
         @Param('id') id: string,
         @Body() updateInstrumentDto: UpdateInstrumentDto,
-        @Req() req: any,
     ) {
-        const inst = await this.instrumentsService.findOne(id);
-        const user = req.user || {};
-        if (!user.isSuperAdmin && inst.companyId && user.companyId && inst.companyId !== user.companyId) {
-            throw new ForbiddenException('Cannot modify instrument outside your company');
-        }
         return this.instrumentsService.update(id, updateInstrumentDto);
     }
 
     @Post(':id/certificate')
+    @TenantRecord(Instrument)
     @RequirePermission('instruments', 'edit')
     @UseInterceptors(FileInterceptor('file', {
         storage: diskStorage({
@@ -164,12 +165,7 @@ export class InstrumentsController {
             }
         }
     }))
-    async uploadCertificate(@Param('id') id: string, @UploadedFile() file: any, @Req() req: any) {
-        const inst = await this.instrumentsService.findOne(id);
-        const user = req.user || {};
-        if (!user.isSuperAdmin && inst.companyId && user.companyId && inst.companyId !== user.companyId) {
-            throw new ForbiddenException('Cannot upload certificate for instrument outside your company');
-        }
+    async uploadCertificate(@Param('id') id: string, @UploadedFile() file: any) {
         let fileUrl = `/uploads/certificates/${file.filename}`;
         
         await this.instrumentsService.update(id, { 
@@ -182,7 +178,11 @@ export class InstrumentsController {
 
     @Post('backfill-sino')
     @RequirePermission('settings', 'edit')
-    async backfillSino() {
+    async backfillSino(@Req() req: any) {
+        // Renumbers the instruments of every company
+        if (!req.user?.isSuperAdmin) {
+            throw new ForbiddenException('Super Admin access required');
+        }
         return this.instrumentsService.backfillSino();
     }
 
@@ -193,12 +193,7 @@ export class InstrumentsController {
         @Req() req: any,
     ) {
         const dataArray = Array.isArray(dto) ? dto : [dto];
-        const user = req.user || {};
-        if (!user.isSuperAdmin && user.companyId) {
-            for (const item of dataArray) {
-                item.companyId = user.companyId;
-            }
-        }
+        dataArray.forEach((item) => this.setOwner(item, req.user));
         return this.instrumentsService.bulkUpload(dataArray);
     }
 
@@ -222,8 +217,10 @@ export class InstrumentsController {
 
 
     @Post('send-calibration-agency')
-    async sendCalibagency(@Body() data: any) {
-        return this.instrumentsService.sendCalibagency(data);
+    async sendCalibagency(@Body() data: any, @Req() req: any) {
+        // The mail account of the caller's company is used
+        const userId = req.user?.isSuperAdmin ? data.userId || req.user.userId : req.user.userId;
+        return this.instrumentsService.sendCalibagency({ ...data, userId });
     }
 
 
@@ -252,6 +249,7 @@ export class InstrumentsController {
     }
 
     @Delete(':id')
+    @TenantRecord(Instrument)
     @RequirePermission('instruments', 'delete')
     async remove(
         @Param('id') id: string,
@@ -264,6 +262,7 @@ export class InstrumentsController {
     }
 
     @Post('bulk-delete')
+    @TenantRecord(Instrument, { in: 'body', key: 'ids' })
     @RequirePermission('instruments', 'delete')
     async bulkRemove(
         @Req() req: any,

@@ -2,6 +2,8 @@ import { Controller, Get, Query, Res, Req, UseGuards } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { RequirePermission } from '../auth/require-permission.decorator';
+import { TenantRecord } from '../common/tenant.decorators';
+import { ReportTemplate } from '../report-templates/entities/report-template.entity';
 import { ReportsService } from './reports.service';
 import type { Response } from 'express';
 
@@ -11,6 +13,7 @@ export class ReportsController {
   constructor(private readonly reportsService: ReportsService) { }
 
   @Get()
+  @TenantRecord(ReportTemplate, { in: 'query', key: 'templateId' })
   @RequirePermission('reports', 'view')
   async getReport(
     @Query('from') from: string,  

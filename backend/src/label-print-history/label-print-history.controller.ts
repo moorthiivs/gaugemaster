@@ -10,6 +10,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
+import { resolveCompanyScope } from '../common/tenant';
 import { LabelPrintHistoryService } from './label-print-history.service';
 import { CreateLabelPrintHistoryDto } from './dto/create-label-print-history.dto';
 
@@ -27,9 +28,8 @@ export class LabelPrintHistoryController {
     @Query('companyId') queryCompanyId?: string,
     @Query('userId') queryUserId?: string,
   ) {
-    const user = req.user || {};
-    const companyId = queryCompanyId || user.companyId || (user.company && user.company.id);
-    const userId = queryUserId || user.id || user.sub;
+    const companyId = resolveCompanyScope(req.user, queryCompanyId)!;
+    const userId = (req.user.isSuperAdmin && queryUserId) || req.user.id;
 
     return await this.labelPrintHistoryService.create(userId, companyId, dto);
   }
@@ -43,8 +43,7 @@ export class LabelPrintHistoryController {
     @Query('action') action?: string,
     @Query('search') search?: string,
   ) {
-    const user = req.user || {};
-    const companyId = queryCompanyId || user.companyId || (user.company && user.company.id);
+    const companyId = resolveCompanyScope(req.user, queryCompanyId)!;
 
     return await this.labelPrintHistoryService.findAll(companyId, {
       page: page ? parseInt(page, 10) : 1,
@@ -60,8 +59,7 @@ export class LabelPrintHistoryController {
     @Param('id') id: string,
     @Query('companyId') queryCompanyId?: string,
   ) {
-    const user = req.user || {};
-    const companyId = queryCompanyId || user.companyId || (user.company && user.company.id);
+    const companyId = resolveCompanyScope(req.user, queryCompanyId)!;
 
     return await this.labelPrintHistoryService.findOne(companyId, id);
   }
@@ -72,8 +70,7 @@ export class LabelPrintHistoryController {
     @Param('id') id: string,
     @Query('companyId') queryCompanyId?: string,
   ) {
-    const user = req.user || {};
-    const companyId = queryCompanyId || user.companyId || (user.company && user.company.id);
+    const companyId = resolveCompanyScope(req.user, queryCompanyId)!;
 
     return await this.labelPrintHistoryService.delete(companyId, id);
   }

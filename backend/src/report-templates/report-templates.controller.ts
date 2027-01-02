@@ -2,6 +2,8 @@ import { Controller, Get, Post, Patch, Delete, Body, Query, Param, Req, UseGuard
 import { AuthGuard } from '@nestjs/passport';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { RequirePermission } from '../auth/require-permission.decorator';
+import { TenantRecord } from '../common/tenant.decorators';
+import { ReportTemplate } from './entities/report-template.entity';
 import { ReportTemplatesService } from './report-templates.service';
 
 @UseGuards(AuthGuard('jwt'), PermissionsGuard)
@@ -39,12 +41,14 @@ export class ReportTemplatesController {
   }
 
   @Get(':id')
+  @TenantRecord(ReportTemplate)
   @RequirePermission('reports', 'view')
   async findOne(@Param('id') id: string) {
     return this.service.findOne(id);
   }
 
   @Patch(':id')
+  @TenantRecord(ReportTemplate)
   @RequirePermission('reports', 'edit')
   async update(
     @Param('id') id: string,
@@ -54,6 +58,7 @@ export class ReportTemplatesController {
   }
 
   @Delete(':id')
+  @TenantRecord(ReportTemplate)
   @RequirePermission('reports', 'delete')
   async remove(@Param('id') id: string) {
     return this.service.remove(id);

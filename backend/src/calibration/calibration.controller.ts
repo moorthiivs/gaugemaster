@@ -22,6 +22,13 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { RequirePermission } from '../auth/require-permission.decorator';
+import { resolveCompanyScope } from '../common/tenant';
+import { TenantRecord } from '../common/tenant.decorators';
+import { Instrument } from '../instruments/instrument.entity';
+import { CalibrationTemplate } from '../calibration-templates/entities/calibration-template.entity';
+import { ReportTemplate } from '../report-templates/entities/report-template.entity';
+import { Calibration } from './calibration.entity';
+import { CalibrationDraft } from './calibration-draft.entity';
 
 @UseGuards(AuthGuard('jwt'), PermissionsGuard)
 @Controller('api/calibrations')
@@ -33,7 +40,13 @@ export class CalibrationController {
 
   @Post()
   @RequirePermission('calibrations', 'create')
-  async create(@Body() dto: CreateCalibrationDto) {
+  @TenantRecord(Instrument, { in: 'body', key: 'instrument_id' })
+  @TenantRecord(CalibrationTemplate, { in: 'body', key: 'template_id', allowShared: true })
+  async create(@Body() dto: CreateCalibrationDto, @Req() req: any) {
+    if (!req.user?.isSuperAdmin) {
+      dto.companyId = resolveCompanyScope(req.user);
+      dto.created_by = req.user.userId;
+    }
     return this.calibrationService.create(dto);
   }
 
@@ -46,11 +59,13 @@ export class CalibrationController {
   }
 
   @Get('eligibility/:instrumentId')
+  @TenantRecord(Instrument, { key: 'instrumentId' })
   async getEligibility(@Param('instrumentId') instrumentId: string) {
     return this.calibrationService.getCalibrationEligibility(instrumentId);
   }
 
   @Get('latest/:instrumentId')
+  @TenantRecord(Instrument, { key: 'instrumentId' })
   async getLatest(@Param('instrumentId') instrumentId: string) {
     return this.calibrationService.getLatestByInstrument(instrumentId);
   }
@@ -78,11 +93,13 @@ export class CalibrationController {
   }
 
   @Get('draft/:id')
+  @TenantRecord(CalibrationDraft, { via: 'user' })
   async getDraft(@Param('id') id: string) {
     return this.calibrationService.getDraft(id);
   }
 
   @Post('draft')
+  @TenantRecord(CalibrationDraft, { in: 'body', key: 'draftId', via: 'user' })
   async saveDraft(@Body() body: { userId: string; data: any; draftId?: string }, @Req() req: any) {
     const callerId = req.user?.userId || req.user?.id;
     const effectiveUserId = req.user?.isSuperAdmin ? (body.userId || callerId) : callerId;
@@ -90,6 +107,7 @@ export class CalibrationController {
   }
 
   @Delete('draft/:id')
+  @TenantRecord(CalibrationDraft, { via: 'user' })
   async deleteDraft(@Param('id') id: string) {
     return this.calibrationService.deleteDraft(id);
   }
@@ -134,6 +152,7 @@ export class CalibrationController {
   }
 
   @Post(':id/review')
+  @TenantRecord(Calibration)
   @RequirePermission('calibration_approvals', 'edit')
   async review(
     @Param('id') id: string,
@@ -160,6 +179,7 @@ export class CalibrationController {
   }
 
   @Post(':id/approve')
+  @TenantRecord(Calibration)
   @RequirePermission('calibration_approvals', 'edit')
   async approve(
     @Param('id') id: string,
@@ -191,6 +211,7 @@ export class CalibrationController {
   }
 
   @Post(':id/reject')
+  @TenantRecord(Calibration)
   @RequirePermission('calibration_approvals', 'edit')
   async reject(
     @Param('id') id: string,
@@ -215,6 +236,7 @@ export class CalibrationController {
   }
 
   @Post(':id/revert-stage')
+  @TenantRecord(Calibration)
   @RequirePermission('calibration_approvals', 'edit')
   async revertStage(
     @Param('id') id: string,
@@ -248,8 +270,8 @@ export class CalibrationController {
 
   @Get('stats/:userId')
   @RequirePermission('calibrations', 'view')
-  async getStats(@Param('userId') userId: string) {
-    return this.calibrationService.getStats(userId);
+  async getStats(@Param('userId') userId: string, @Req() req: any) {
+    return this.calibrationService.getStats(req.user?.isSuperAdmin ? userId : req.user.userId);
   }
 
   @Get('next-numbers/:userId')
@@ -257,39 +279,38 @@ export class CalibrationController {
   async getNextNumbers(
     @Param('userId') userId: string,
     @Query('companyId') companyId: string,
+    @Req() req: any,
   ) {
-    return this.calibrationService.getNextNumbers(userId, companyId);
+    return req.user?.isSuperAdmin
+      ? this.calibrationService.getNextNumbers(userId, companyId)
+      : this.calibrationService.getNextNumbers(req.user.userId, resolveCompanyScope(req.user)!);
   }
 
   @Get('instrument/:instrumentId')
+  @TenantRecord(Instrument, { key: 'instrumentId' })
   @RequirePermission('calibrations', 'view')
   async findByInstrument(@Param('instrumentId') instrumentId: string) {
     return this.calibrationService.findByInstrument(instrumentId);
   }
 
   @Get(':id')
+  @TenantRecord(Calibration)
   @RequirePermission('calibrations', 'view')
-  async findOne(@Param('id') id: string, @Req() req: any) {
-    const cal = await this.calibrationService.findOne(id);
-    const user = req.user || {};
-    if (!user.isSuperAdmin && cal.companyId && user.companyId && cal.companyId !== user.companyId) {
-      throw new ForbiddenException('Access denied to calibration outside your company');
-    }
-    return cal;
+  async findOne(@Param('id') id: string) {
+    return this.calibrationService.findOne(id);
   }
 
   @Put(':id')
+  @TenantRecord(Calibration)
+  @TenantRecord(CalibrationTemplate, { in: 'body', key: 'template_id', allowShared: true })
+  @TenantRecord(CalibrationTemplate, { in: 'body', key: 'dto.template_id', allowShared: true })
   @RequirePermission('calibrations', 'edit')
   async update(
     @Param('id') id: string,
     @Body() body: { dto: any; editedByUserId?: string; editedByName?: string },
     @Req() req: any,
   ) {
-    const cal = await this.calibrationService.findOne(id);
     const user = req.user || {};
-    if (!user.isSuperAdmin && cal.companyId && user.companyId && cal.companyId !== user.companyId) {
-      throw new ForbiddenException('Cannot modify calibration outside your company');
-    }
     const dto = body.dto || body;
     return this.calibrationService.update(
       id,
@@ -300,18 +321,21 @@ export class CalibrationController {
   }
 
   @Get(':id/audit-logs')
+  @TenantRecord(Calibration)
   @RequirePermission('calibrations', 'view')
   async getAuditLogs(@Param('id') id: string) {
     return this.calibrationService.getAuditLogs(id);
   }
 
   @Get(':id/resequence-preview')
+  @TenantRecord(Calibration)
   @RequirePermission('calibrations', 'delete')
   async getResequencePreview(@Param('id') id: string, @Req() req: any) {
     return this.calibrationService.getResequencePreview(id, req.user);
   }
 
   @Delete(':id')
+  @TenantRecord(Calibration)
   @RequirePermission('calibrations', 'delete')
   async remove(
     @Param('id') id: string,
@@ -338,14 +362,6 @@ export class CalibrationController {
       calibration.instrument?.companyId ||
       calibration.created_by?.companyId ||
       user.companyId;
-    if (
-      !user.isSuperAdmin &&
-      resolvedCompanyId &&
-      user.companyId &&
-      resolvedCompanyId !== user.companyId
-    ) {
-      throw new ForbiddenException('Access denied to calibration outside your company');
-    }
 
     const userId = calibration.created_by?.id || user.userId || user.id;
     const pdfBuffer = await this.certificateService.generateCertificate(
@@ -373,6 +389,9 @@ export class CalibrationController {
    * ULR gate: if calibration.ulr_enabled is false and no ulr_number, return 403.
    */
   @Post(':id/certificate')
+  @TenantRecord(Calibration)
+  @TenantRecord(ReportTemplate, { in: 'query', key: 'templateId' })
+  @TenantRecord(CalibrationTemplate, { in: 'query', key: 'templateId', allowShared: true })
   @RequirePermission('calibrations', 'view')
   async generateCertificate(
     @Param('id') id: string,
@@ -382,7 +401,7 @@ export class CalibrationController {
   ) {
     const calibration = await this.calibrationService.findOne(id);
     const certNumSafe = (calibration.certificate_number || 'CERT').replace(/[\/\\]/g, '-');
-    const fileName = `cert-${certNumSafe}-${Date.now()}.pdf`;
+    const fileName = `cert-${certNumSafe}-${calibration.id.slice(0, 8)}-${Date.now()}.pdf`;
     const pdfBuffer = await this.generateAndStoreCertificatePdf(
       calibration,
       req,
@@ -399,6 +418,9 @@ export class CalibrationController {
   }
 
   @Get(':id/certificate/download')
+  @TenantRecord(Calibration)
+  @TenantRecord(ReportTemplate, { in: 'query', key: 'templateId' })
+  @TenantRecord(CalibrationTemplate, { in: 'query', key: 'templateId', allowShared: true })
   @RequirePermission('calibrations', 'view')
   async downloadCertificate(
     @Param('id') id: string,
@@ -412,7 +434,8 @@ export class CalibrationController {
     }
 
     const certNumSafe = (calibration.certificate_number || 'CERT').replace(/[\/\\]/g, '-');
-    const fileName = `Certificate-${certNumSafe}.pdf`;
+    // Certificate numbers repeat between companies, so the stored file also carries the record id
+    const fileName = `Certificate-${certNumSafe}-${calibration.id.slice(0, 8)}.pdf`;
     const pdfBuffer = await this.generateAndStoreCertificatePdf(
       calibration,
       req,
@@ -422,7 +445,7 @@ export class CalibrationController {
 
     res.set({
       'Content-Type': 'application/pdf',
-      'Content-Disposition': `inline; filename="${fileName}"`,
+      'Content-Disposition': `inline; filename="Certificate-${certNumSafe}.pdf"`,
       'Content-Length': pdfBuffer.length.toString(),
     });
     res.end(pdfBuffer);

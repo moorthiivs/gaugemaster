@@ -1,10 +1,12 @@
 // src/app.module.ts
 import { Module } from '@nestjs/common';
+import { APP_INTERCEPTOR } from '@nestjs/core';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { ScheduleModule } from '@nestjs/schedule';
 import { PGBossModule } from '@loctax/nest-pg-boss';
 
+import { TenantInterceptor } from './common/tenant.interceptor';
 import { UsersModule } from './users/users.module';
 import { InstrumentsModule } from './instruments/instruments.module';
 import { ReportsModule } from './reports/reports.module';
@@ -109,6 +111,7 @@ import { RecoveryModule } from './recovery/recovery.module';
     }),
 
   ],
+  providers: [{ provide: APP_INTERCEPTOR, useClass: TenantInterceptor }],
 })
 export class AppModule { }
 

@@ -2,6 +2,8 @@ import { Body, Controller, Delete, Get, Param, Post, Put, Query, Req, UseGuards,
 import { AuthGuard } from '@nestjs/passport';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { RequirePermission } from '../auth/require-permission.decorator';
+import { TenantRecord } from '../common/tenant.decorators';
+import { ReminderFrequncy } from './reminder.entity';
 import { ReminderService } from './reminder.service';
 import { StatusNotificationService } from './status-notification.service';
 
@@ -41,12 +43,14 @@ export class ReminderController {
     }
 
     @Delete('deleteReminder')
+    @TenantRecord(ReminderFrequncy, { in: 'body', key: 'id' })
     @RequirePermission('settings', 'edit')
     async deleteReminder(@Body() body: { id: string }, @Req() req: any) {
         return this.reminderService.deleteReminder(body.id);
     }
 
     @Put('updateReminder')
+    @TenantRecord(ReminderFrequncy, { in: 'body', key: 'id' })
     @RequirePermission('settings', 'edit')
     async updateReminder(@Body() payload: any, @Req() req: any) {
         return this.reminderService.updateReminder(payload);
@@ -63,6 +67,7 @@ export class ReminderController {
     }
 
     @Post('test-dispatch/:id')
+    @TenantRecord(ReminderFrequncy)
     @RequirePermission('settings', 'edit')
     async testDispatchReminder(
         @Param('id') id: string,

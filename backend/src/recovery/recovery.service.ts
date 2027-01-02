@@ -22,6 +22,7 @@ import { Standard } from '../standards/standard.entity';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { CalibrationService } from '../calibration/calibration.service';
 import { InstrumentsService } from '../instruments/instruments.service';
+import { assertSameCompany, TenantUser } from '../common/tenant';
 import { RecoveryQueryDto } from './dto/recovery-query.dto';
 
 export interface RecoveryItemDto {
@@ -73,6 +74,27 @@ export class RecoveryService {
     private readonly dataSource: DataSource,
   ) {}
 
+  /** Refuses a deleted record that belongs to another company. */
+  private async assertOwnRecord(module: string, id: string, user: TenantUser): Promise<void> {
+    const entities: Record<string, any> = {
+      instruments: Instrument,
+      calibrations: Calibration,
+      templates: CalibrationTemplate,
+      calibration_procedures: CalibrationProcedure,
+      work_instructions: WorkInstruction,
+      gauge_diagrams: GaugeDiagram,
+      standards: Standard,
+    };
+    const entity = entities[module.toLowerCase()];
+    if (!entity) return; // unknown modules are refused by the callers
+    const record = await this.dataSource.getRepository(entity).findOne({
+      where: { id },
+      withDeleted: true,
+      loadEagerRelations: false,
+    });
+    if (record) assertSameCompany(user, (record as any).companyId);
+  }
+
   /**
    * Retrieves aggregated statistics of soft-deleted records per module
    */
@@ -88,7 +110,7 @@ export class RecoveryService {
   }> {
     const whereCompany = (qb: any, alias: string) => {
       if (companyId) {
-        qb.andWhere(`(${alias}."companyId" = :companyId OR ${alias}."companyId" IS NULL)`, { companyId });
+        qb.andWhere(`${alias}."companyId" = :companyId`, { companyId });
       }
     };
 
@@ -168,7 +190,7 @@ export class RecoveryService {
         .withDeleted()
         .where('inst.deleted_at IS NOT NULL');
       if (companyId) {
-        qb.andWhere('(inst."companyId" = :companyId OR inst."companyId" IS NULL)', { companyId });
+        qb.andWhere('inst."companyId" = :companyId', { companyId });
       }
       if (startDate) qb.andWhere('inst.deleted_at >= :startDate', { startDate });
       if (endDate) qb.andWhere('inst.deleted_at <= :endDate', { endDate });
@@ -217,7 +239,7 @@ export class RecoveryService {
         .leftJoinAndSelect('cal.instrument', 'inst')
         .where('cal.deleted_at IS NOT NULL');
       if (companyId) {
-        qb.andWhere('(cal."companyId" = :companyId OR cal."companyId" IS NULL)', { companyId });
+        qb.andWhere('cal."companyId" = :companyId', { companyId });
       }
       if (startDate) qb.andWhere('cal.deleted_at >= :startDate', { startDate });
       if (endDate) qb.andWhere('cal.deleted_at <= :endDate', { endDate });
@@ -287,7 +309,7 @@ export class RecoveryService {
         .withDeleted()
         .where('tpl.deleted_at IS NOT NULL');
       if (companyId) {
-        qb.andWhere('(tpl."companyId" = :companyId OR tpl."companyId" IS NULL)', { companyId });
+        qb.andWhere('tpl."companyId" = :companyId', { companyId });
       }
       if (startDate) qb.andWhere('tpl.deleted_at >= :startDate', { startDate });
       if (endDate) qb.andWhere('tpl.deleted_at <= :endDate', { endDate });
@@ -335,7 +357,7 @@ export class RecoveryService {
         .withDeleted()
         .where('proc.deleted_at IS NOT NULL');
       if (companyId) {
-        qb.andWhere('(proc."companyId" = :companyId OR proc."companyId" IS NULL)', { companyId });
+        qb.andWhere('proc."companyId" = :companyId', { companyId });
       }
       if (startDate) qb.andWhere('proc.deleted_at >= :startDate', { startDate });
       if (endDate) qb.andWhere('proc.deleted_at <= :endDate', { endDate });
@@ -382,7 +404,7 @@ export class RecoveryService {
         .withDeleted()
         .where('wi.deleted_at IS NOT NULL');
       if (companyId) {
-        qb.andWhere('(wi."companyId" = :companyId OR wi."companyId" IS NULL)', { companyId });
+        qb.andWhere('wi."companyId" = :companyId', { companyId });
       }
       if (startDate) qb.andWhere('wi.deleted_at >= :startDate', { startDate });
       if (endDate) qb.andWhere('wi.deleted_at <= :endDate', { endDate });
@@ -431,7 +453,7 @@ export class RecoveryService {
         .withDeleted()
         .where('gd.deleted_at IS NOT NULL');
       if (companyId) {
-        qb.andWhere('(gd."companyId" = :companyId OR gd."companyId" IS NULL)', { companyId });
+        qb.andWhere('gd."companyId" = :companyId', { companyId });
       }
       if (startDate) qb.andWhere('gd.deleted_at >= :startDate', { startDate });
       if (endDate) qb.andWhere('gd.deleted_at <= :endDate', { endDate });
@@ -480,7 +502,7 @@ export class RecoveryService {
         .withDeleted()
         .where('st.deleted_at IS NOT NULL');
       if (companyId) {
-        qb.andWhere('(st."companyId" = :companyId OR st."companyId" IS NULL)', { companyId });
+        qb.andWhere('st."companyId" = :companyId', { companyId });
       }
       if (startDate) qb.andWhere('st.deleted_at >= :startDate', { startDate });
       if (endDate) qb.andWhere('st.deleted_at <= :endDate', { endDate });
@@ -557,7 +579,7 @@ export class RecoveryService {
         .select(['inst.id'])
         .where('inst.deleted_at IS NOT NULL');
       if (companyId) {
-        qb.andWhere('(inst."companyId" = :companyId OR inst."companyId" IS NULL)', { companyId });
+        qb.andWhere('inst."companyId" = :companyId', { companyId });
       }
       if (startDate) qb.andWhere('inst.deleted_at >= :startDate', { startDate });
       if (endDate) qb.andWhere('inst.deleted_at <= :endDate', { endDate });
@@ -587,7 +609,7 @@ export class RecoveryService {
         .leftJoin('cal.instrument', 'inst')
         .where('cal.deleted_at IS NOT NULL');
       if (companyId) {
-        qb.andWhere('(cal."companyId" = :companyId OR cal."companyId" IS NULL)', { companyId });
+        qb.andWhere('cal."companyId" = :companyId', { companyId });
       }
       if (startDate) qb.andWhere('cal.deleted_at >= :startDate', { startDate });
       if (endDate) qb.andWhere('cal.deleted_at <= :endDate', { endDate });
@@ -617,7 +639,7 @@ export class RecoveryService {
         .select(['tpl.id'])
         .where('tpl.deleted_at IS NOT NULL');
       if (companyId) {
-        qb.andWhere('(tpl."companyId" = :companyId OR tpl."companyId" IS NULL)', { companyId });
+        qb.andWhere('tpl."companyId" = :companyId', { companyId });
       }
       if (startDate) qb.andWhere('tpl.deleted_at >= :startDate', { startDate });
       if (endDate) qb.andWhere('tpl.deleted_at <= :endDate', { endDate });
@@ -646,7 +668,7 @@ export class RecoveryService {
         .select(['proc.id'])
         .where('proc.deleted_at IS NOT NULL');
       if (companyId) {
-        qb.andWhere('(proc."companyId" = :companyId OR proc."companyId" IS NULL)', { companyId });
+        qb.andWhere('proc."companyId" = :companyId', { companyId });
       }
       if (startDate) qb.andWhere('proc.deleted_at >= :startDate', { startDate });
       if (endDate) qb.andWhere('proc.deleted_at <= :endDate', { endDate });
@@ -675,7 +697,7 @@ export class RecoveryService {
         .select(['wi.id'])
         .where('wi.deleted_at IS NOT NULL');
       if (companyId) {
-        qb.andWhere('(wi."companyId" = :companyId OR wi."companyId" IS NULL)', { companyId });
+        qb.andWhere('wi."companyId" = :companyId', { companyId });
       }
       if (startDate) qb.andWhere('wi.deleted_at >= :startDate', { startDate });
       if (endDate) qb.andWhere('wi.deleted_at <= :endDate', { endDate });
@@ -705,7 +727,7 @@ export class RecoveryService {
         .select(['gd.id'])
         .where('gd.deleted_at IS NOT NULL');
       if (companyId) {
-        qb.andWhere('(gd."companyId" = :companyId OR gd."companyId" IS NULL)', { companyId });
+        qb.andWhere('gd."companyId" = :companyId', { companyId });
       }
       if (startDate) qb.andWhere('gd.deleted_at >= :startDate', { startDate });
       if (endDate) qb.andWhere('gd.deleted_at <= :endDate', { endDate });
@@ -735,7 +757,7 @@ export class RecoveryService {
         .select(['st.id'])
         .where('st.deleted_at IS NOT NULL');
       if (companyId) {
-        qb.andWhere('(st."companyId" = :companyId OR st."companyId" IS NULL)', { companyId });
+        qb.andWhere('st."companyId" = :companyId', { companyId });
       }
       if (startDate) qb.andWhere('st.deleted_at >= :startDate', { startDate });
       if (endDate) qb.andWhere('st.deleted_at <= :endDate', { endDate });
@@ -772,6 +794,8 @@ export class RecoveryService {
     conflicts: string[];
     canRestore: boolean;
   }> {
+    // Only a super admin has no company here (see TenantInterceptor)
+    await this.assertOwnRecord(module, id, { companyId, isSuperAdmin: !companyId });
     const conflicts: string[] = [];
     let item: RecoveryItemDto | null = null;
 
@@ -1041,6 +1065,7 @@ export class RecoveryService {
     restoredId: string;
     affectedChildCount?: number;
   }> {
+    await this.assertOwnRecord(module, id, user);
     const queryRunner = this.dataSource.createQueryRunner();
     await queryRunner.connect();
     await queryRunner.startTransaction();
@@ -1514,6 +1539,7 @@ export class RecoveryService {
     message: string;
     deletedId: string;
   }> {
+    await this.assertOwnRecord(module, id, user);
     const queryRunner = this.dataSource.createQueryRunner();
     await queryRunner.connect();
     await queryRunner.startTransaction();

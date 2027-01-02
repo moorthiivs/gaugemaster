@@ -27,6 +27,9 @@ import { TemplateImportService } from './services/template-import.service';
 import { TemplateAuditLogService } from './services/template-audit-log.service';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { RequirePermission } from '../auth/require-permission.decorator';
+import { resolveCompanyScope } from '../common/tenant';
+import { TenantRecord } from '../common/tenant.decorators';
+import { CalibrationTemplate } from './entities/calibration-template.entity';
 
 @UseGuards(AuthGuard('jwt'), PermissionsGuard)
 @Controller('api/calibration-templates')
@@ -41,12 +44,8 @@ export class CalibrationTemplatesController {
   @Post()
   @RequirePermission('templates', 'create')
   async create(@Body() dto: CreateCalibrationTemplateDto, @Req() req: any) {
-    if (!dto.companyId && req.user?.companyId) {
-      dto.companyId = req.user.companyId;
-    }
-    if (!dto.userId && (req.user?.userId || req.user?.id)) {
-      dto.userId = req.user?.userId || req.user?.id;
-    }
+    dto.companyId = resolveCompanyScope(req.user, dto.companyId);
+    dto.userId = (req.user.isSuperAdmin && dto.userId) || req.user.userId;
     return this.templatesService.create(dto);
   }
 
@@ -65,12 +64,19 @@ export class CalibrationTemplatesController {
   }
 
   @Post('export')
+  @TenantRecord(CalibrationTemplate, { in: 'body', key: 'templateIds', allowShared: true })
   @RequirePermission('template_export', 'view')
   async exportTemplates(
     @Body() body: { templateIds?: string[]; companyId?: string; userId?: string; userName?: string },
     @Res() res: Response,
+    @Req() req: any,
   ) {
-    const { zipBuffer, filename, count } = await this.exportService.exportTemplates(body);
+    const { zipBuffer, filename, count } = await this.exportService.exportTemplates({
+      ...body,
+      companyId: resolveCompanyScope(req.user, body.companyId),
+      userId: req.user.userId,
+      userName: req.user.name,
+    });
 
     res.set({
       'Content-Type': 'application/zip',
@@ -89,6 +95,7 @@ export class CalibrationTemplatesController {
     @UploadedFile() file?: any,
     @Body('fileBase64') fileBase64?: string,
     @Body('companyId') companyId?: string,
+    @Req() req?: any,
   ) {
     let buffer: Buffer;
     if (file) {
@@ -100,7 +107,7 @@ export class CalibrationTemplatesController {
       throw new BadRequestException('No template package file uploaded.');
     }
 
-    return this.importService.validatePackage(buffer, companyId);
+    return this.importService.validatePackage(buffer, resolveCompanyScope(req.user, companyId));
   }
 
   @Post('import')
@@ -113,6 +120,7 @@ export class CalibrationTemplatesController {
     @Body('companyId') companyId?: string,
     @Body('userId') userId?: string,
     @Body('userName') userName?: string,
+    @Req() req?: any,
   ) {
     let buffer: Buffer;
     if (file) {
@@ -127,9 +135,9 @@ export class CalibrationTemplatesController {
     return this.importService.importTemplates({
       fileBuffer: buffer,
       duplicateStrategy,
-      targetCompanyId: companyId,
-      userId,
-      userName,
+      targetCompanyId: resolveCompanyScope(req.user, companyId),
+      userId: req.user.userId,
+      userName: req.user.name,
     });
   }
 
@@ -142,6 +150,7 @@ export class CalibrationTemplatesController {
   }
 
   @Post('bulk-delete')
+  @TenantRecord(CalibrationTemplate, { in: 'body', key: 'ids', allowShared: true })
   @RequirePermission('templates', 'delete')
   async bulkRemove(
     @Body() dto: BulkDeleteCalibrationTemplatesDto,
@@ -151,17 +160,14 @@ export class CalibrationTemplatesController {
   }
 
   @Get(':id')
+  @TenantRecord(CalibrationTemplate, { allowShared: true })
   @RequirePermission('templates', 'view')
-  async findOne(@Param('id') id: string, @Req() req: any) {
-    const template = await this.templatesService.findOne(id);
-    const user = req.user || {};
-    if (!user.isSuperAdmin && template.companyId && user.companyId && template.companyId !== user.companyId) {
-      throw new ForbiddenException('Access denied to template outside your company');
-    }
-    return template;
+  async findOne(@Param('id') id: string) {
+    return this.templatesService.findOne(id);
   }
 
   @Put(':id')
+  @TenantRecord(CalibrationTemplate, { allowShared: true })
   @RequirePermission('templates', 'edit')
   async update(
     @Param('id') id: string,
@@ -169,17 +175,20 @@ export class CalibrationTemplatesController {
     @Req() req: any,
   ) {
     const template = await this.templatesService.findOne(id);
-    const user = req.user || {};
-    if (!user.isSuperAdmin && template.companyId && user.companyId && template.companyId !== user.companyId) {
-      throw new ForbiddenException('Cannot modify template outside your company');
+    if (!template.companyId && !req.user.isSuperAdmin) {
+      // Saving would take the shared template away from every other company
+      throw new ForbiddenException(
+        'This is a shared system template and cannot be changed. Save it under a new name instead.',
+      );
     }
-    if (!dto.companyId && req.user?.companyId) {
+    if (!req.user.isSuperAdmin) {
       dto.companyId = req.user.companyId;
     }
     return this.templatesService.update(id, dto);
   }
 
   @Delete(':id')
+  @TenantRecord(CalibrationTemplate, { allowShared: true })
   @RequirePermission('templates', 'delete')
   async remove(
     @Param('id') id: string,

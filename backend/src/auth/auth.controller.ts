@@ -1,12 +1,14 @@
 import { Body, Controller, Get, Post, Req, UseGuards } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import { AuthService } from './auth.service';
+import { AllowWithoutCompany } from '../common/tenant.decorators';
 import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
 import { LoginDto } from '../dto/login.dto';
 import { CreateUserDto } from 'src/dto/create-user.dto';
 import { RefreshTokenDto } from 'src/dto/refresh-token.dto';
 
 @ApiTags('api/auth')
+@AllowWithoutCompany()
 @Controller('api/auth')
 export class AuthController {
   constructor(private readonly authService: AuthService) { }

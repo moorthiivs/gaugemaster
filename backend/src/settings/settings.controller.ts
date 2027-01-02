@@ -11,6 +11,8 @@ import { diskStorage } from 'multer';
 import { extname } from 'path';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { RequirePermission } from '../auth/require-permission.decorator';
+import { resolveCompanyScope } from '../common/tenant';
+import { AllowWithoutCompany } from '../common/tenant.decorators';
 
 @ApiTags('api/settings')
 @UseGuards(AuthGuard('jwt'), PermissionsGuard)
@@ -26,7 +28,11 @@ export class SettingsController {
   getSettingsByQuery(
     @Query('userId') userId: string,
     @Query('companyId') companyId: string,
+    @Req() req: any,
   ) {
+    if (!req.user?.isSuperAdmin) {
+      return this.settingsService.findOne(req.user.userId, resolveCompanyScope(req.user)!);
+    }
     if (!userId) return null;
     if (companyId) {
       return this.settingsService.findOne(userId, companyId);
@@ -36,11 +42,16 @@ export class SettingsController {
 
   @Post()
   @RequirePermission('settings', 'edit')
-  saveSettings(@Body() createSettingDto: CreateSettingDto) {
+  saveSettings(@Body() createSettingDto: CreateSettingDto, @Req() req: any) {
+    if (!req.user?.isSuperAdmin) {
+      createSettingDto.companyId = resolveCompanyScope(req.user)!;
+      createSettingDto.userId = req.user.userId;
+    }
     return this.settingsService.create(createSettingDto);
   }
 
   @Get('theme')
+  @AllowWithoutCompany()
   getTheme(
     @Query('userId') queryUserId: string,
     @Query('companyId') queryCompanyId: string,
@@ -73,11 +84,9 @@ export class SettingsController {
     @Param('companyId') companyId: string,
     @Req() req: any,
   ) {
-    const user = req.user || {};
-    if (!user.isSuperAdmin && user.companyId && companyId && user.companyId !== companyId) {
-      throw new ForbiddenException('Access denied to other company settings');
-    }
-    return this.settingsService.findOne(userId, companyId);
+    return req.user?.isSuperAdmin
+      ? this.settingsService.findOne(userId, companyId)
+      : this.settingsService.findOne(req.user.userId, resolveCompanyScope(req.user)!);
   }
 
   @Post("mailconfig")
@@ -106,9 +115,11 @@ export class SettingsController {
   sendTestEmail(
     @Body('userId') userId: string,
     @Body('targetEmail') targetEmail: string,
-    @Body('smtpConfig') smtpConfig?: any,
+    @Body('smtpConfig') smtpConfig: any,
+    @Req() req: any,
   ) {
-    return this.mailerService.sendTestMail(userId, targetEmail, smtpConfig);
+    const senderId = req.user?.isSuperAdmin ? userId || req.user.userId : req.user.userId;
+    return this.mailerService.sendTestMail(senderId, targetEmail, smtpConfig);
   }
 
   @Post('upload-logo')
@@ -188,7 +199,7 @@ export class SettingsController {
     @Query('companyId') companyId: string,
     @Req() req: any,
   ) {
-    const effectiveCompanyId = companyId || req?.user?.companyId;
+    const effectiveCompanyId = resolveCompanyScope(req.user, companyId)!;
     return this.settingsService.getCustomInstrumentStatuses(effectiveCompanyId);
   }
 
@@ -198,7 +209,7 @@ export class SettingsController {
     @Body('status') status: string,
     @Req() req: any,
   ) {
-    const effectiveCompanyId = bodyCompanyId || req?.user?.companyId;
+    const effectiveCompanyId = resolveCompanyScope(req.user, bodyCompanyId)!;
     return this.settingsService.addCustomInstrumentStatus(effectiveCompanyId, status);
   }
 }

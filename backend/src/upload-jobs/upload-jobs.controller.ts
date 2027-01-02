@@ -2,6 +2,8 @@ import { Controller, Get, Post, Body, Query, Param, Req, UseGuards, ForbiddenExc
 import { AuthGuard } from '@nestjs/passport';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { RequirePermission } from '../auth/require-permission.decorator';
+import { TenantRecord } from '../common/tenant.decorators';
+import { UploadJob } from './upload-job.entity';
 import { UploadJobsService } from './upload-jobs.service';
 import { CreateInstrumentDto } from '../dto/create-instrument.dto';
 
@@ -37,6 +39,7 @@ export class UploadJobsController {
   }
 
   @Get('status/:id')
+  @TenantRecord(UploadJob)
   async getJobStatus(@Param('id') id: string) {
     return await this.uploadJobsService.getJob(id);
   }
@@ -52,6 +55,7 @@ export class UploadJobsController {
   }
 
   @Post('cancel/:id')
+  @TenantRecord(UploadJob)
   @RequirePermission('instruments', 'edit')
   async cancelJob(@Param('id') id: string) {
     return await this.uploadJobsService.cancelJob(id);
