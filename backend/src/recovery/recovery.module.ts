@@ -1,3 +1,4 @@
+import { NumberingModule } from '../numbering/numbering.module';
 import { Module, forwardRef } from '@nestjs/common';
 import { CalibrationModule } from '../calibration/calibration.module';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -30,6 +31,7 @@ import { RecoveryService } from './recovery.service';
     ]),
     AuditLogsModule,
     InstrumentsModule,
+    NumberingModule,
     forwardRef(() => CalibrationModule),
   ],
   controllers: [RecoveryController],

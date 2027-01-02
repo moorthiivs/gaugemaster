@@ -3,8 +3,6 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
-  Inject,
-  forwardRef,
   Logger,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -20,7 +18,7 @@ import { WorkInstruction } from '../work-instructions/work-instruction.entity';
 import { GaugeDiagram } from '../gauge-diagrams/gauge-diagram.entity';
 import { Standard } from '../standards/standard.entity';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
-import { CalibrationService } from '../calibration/calibration.service';
+import { NumberingService } from '../numbering/numbering.service';
 import { InstrumentsService } from '../instruments/instruments.service';
 import { assertSameCompany, TenantUser } from '../common/tenant';
 import { RecoveryQueryDto } from './dto/recovery-query.dto';
@@ -69,8 +67,7 @@ export class RecoveryService {
     private readonly standardRepo: Repository<Standard>,
     private readonly auditLogsService: AuditLogsService,
     private readonly instrumentsService: InstrumentsService,
-    @Inject(forwardRef(() => CalibrationService))
-    private readonly calibrationService: CalibrationService,
+    private readonly numbering: NumberingService,
     private readonly dataSource: DataSource,
   ) {}
 
@@ -259,21 +256,26 @@ export class RecoveryService {
       const rows = await qb.orderBy('cal.deleted_at', 'DESC').getMany();
       const activeCals = await this.calibrationRepo.find({
         where: companyId ? { companyId } : {},
-        select: ['certificate_number'],
+        select: ['certificate_number', 'ulr_number'],
       });
       const activeCertSet = new Set(activeCals.map(c => c.certificate_number).filter(Boolean));
+      const activeUlrSet = new Set(activeCals.map(c => c.ulr_number).filter(Boolean));
 
       for (const cal of rows) {
         const parentInst = cal.instrument;
         const isParentDeleted = parentInst?.deleted_at != null;
         const isCertConflict = !!cal.certificate_number && activeCertSet.has(cal.certificate_number);
 
-        const canRestore = !isParentDeleted && !isCertConflict;
+        const isUlrConflict = !!cal.ulr_number && activeUlrSet.has(cal.ulr_number);
+
+        const canRestore = !isParentDeleted && !isCertConflict && !isUlrConflict;
         let conflictWarning: string | undefined = undefined;
         if (isParentDeleted) {
           conflictWarning = `Parent instrument (${parentInst?.id_code || parentInst?.name}) is in Recovery Center. Restore instrument first.`;
         } else if (isCertConflict) {
           conflictWarning = `Certificate number "${cal.certificate_number}" is currently active on another instrument.`;
+        } else if (isUlrConflict) {
+          conflictWarning = `ULR number "${cal.ulr_number}" is currently active on another instrument.`;
         }
 
         allItems.push({
@@ -1181,49 +1183,45 @@ export class RecoveryService {
             );
           }
 
-          // Guard against certificate number collision with existing active records
-          let finalCertNumber = cal.certificate_number;
-          let wasReassigned = false;
-          const originalOccupiedCert = cal.certificate_number;
+          // A number that another record uses in the meantime is never given to two records
+          const owner = { companyId: cal.companyId || companyId, userId };
+          const numbers = { certificate_number: cal.certificate_number, ulr_number: cal.ulr_number };
+          const replaced: Partial<typeof numbers> = {};
 
-          if (cal.certificate_number) {
-            const conflictCal = await queryRunner.manager.findOne(Calibration, {
-              where: {
-                certificate_number: cal.certificate_number,
-                companyId: cal.companyId || companyId,
-              },
+          for (const [field, kind, label] of [
+            ['certificate_number', 'cert', 'certificate number'],
+            ['ulr_number', 'ulr', 'ULR number'],
+          ] as const) {
+            const number = numbers[field];
+            if (!number) continue;
+            const other = await queryRunner.manager.findOne(Calibration, {
+              where: { [field]: number, companyId: owner.companyId },
               relations: ['instrument'],
             });
-            if (conflictCal && conflictCal.id !== cal.id) {
-              if (reassignOnConflict) {
-                finalCertNumber = await this.calibrationService.generateCertificateNumber(
-                  userId,
-                  cal.companyId || companyId,
-                );
-                wasReassigned = true;
-              } else {
-                const occupiedBy =
-                  conflictCal.instrument?.id_code ||
-                  conflictCal.instrument?.name ||
-                  conflictCal.id;
-                throw new ConflictException({
-                  message: `Cannot restore calibration: Original certificate number "${cal.certificate_number}" is currently active on instrument "${occupiedBy}". You can restore and assign the next available certificate number.`,
-                  code: 'CERTIFICATE_COLLISION',
-                  occupiedCertificateNumber: cal.certificate_number,
-                  conflictingInstrument: occupiedBy,
-                });
-              }
+            if (!other || other.id === cal.id) continue;
+
+            if (!reassignOnConflict) {
+              const occupiedBy = other.instrument?.id_code || other.instrument?.name || other.id;
+              throw new ConflictException({
+                message: `Cannot restore calibration: Original ${label} "${number}" is currently active on instrument "${occupiedBy}". You can restore and assign the next available ${label}.`,
+                code: 'CERTIFICATE_COLLISION',
+                occupiedCertificateNumber: number,
+                conflictingInstrument: occupiedBy,
+              });
             }
+            replaced[field] = await this.numbering.next(queryRunner.manager, kind, owner);
           }
 
-          // Restore calibration (update certificate number if reassigned)
+          const finalCertNumber = replaced.certificate_number || cal.certificate_number;
+          const newNumbers = Object.values(replaced).map((n) => `"${n}"`).join(' and ');
+
           await queryRunner.manager.update(Calibration, id, {
             deleted_at: null as any,
             deleted_by_id: null as any,
             deleted_by_name: null as any,
             deletion_reason: null as any,
             deleted_with_parent_id: null as any,
-            ...(wasReassigned ? { certificate_number: finalCertNumber } : {}),
+            ...replaced,
           });
 
           // Write audit log
@@ -1233,18 +1231,14 @@ export class RecoveryService {
             action: 'CALIBRATION_RESTORE',
             resource: `/api/recovery/calibrations/${id}/restore`,
             resourceType: 'Calibration',
-            description: wasReassigned
-              ? `Restored calibration for instrument "${parentInst.id_code}" with newly assigned certificate "${finalCertNumber}" (original "${originalOccupiedCert}" was occupied).`
+            description: newNumbers
+              ? `Restored calibration for instrument "${parentInst.id_code}" with new number ${newNumbers} (the original was in use).`
               : `Restored calibration certificate "${cal.certificate_number}" for instrument "${parentInst.id_code}".`,
             details: {
               calibrationId: cal.id,
               certificateNumber: finalCertNumber,
-              ...(wasReassigned
-                ? {
-                    originalCertificateNumber: originalOccupiedCert,
-                    reassigned: true,
-                    reason: 'Original certificate number was occupied by active record',
-                  }
+              ...(newNumbers
+                ? { originalNumbers: numbers, newNumbers: replaced, reassigned: true, reason: 'Original number was in use' }
                 : {}),
               instrumentId: parentInst.id,
               restoredBy: userName,
@@ -1285,8 +1279,8 @@ export class RecoveryService {
 
           return {
             success: true,
-            message: wasReassigned
-              ? `Calibration restored successfully with new certificate number "${finalCertNumber}" (original "${originalOccupiedCert}" was occupied).`
+            message: newNumbers
+              ? `Calibration restored successfully with new number ${newNumbers} (the original was in use).`
               : `Calibration certificate "${finalCertNumber}" restored successfully.`,
             restoredId: cal.id,
           };

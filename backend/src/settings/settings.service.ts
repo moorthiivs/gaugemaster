@@ -13,6 +13,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Setting } from './entities/setting.entity';
 import { LocationEmail } from './entities/location-email.entity';
 import { Repository } from 'typeorm';
+import { accreditationError } from '../numbering/number-format';
 
 @Injectable()
 export class SettingsService {
@@ -56,6 +57,15 @@ export class SettingsService {
       }
       if (createSettingDto.supervisorRecipients !== undefined) {
         createSettingDto.supervisorRecipients = this.normalizeRecipientsPayload(createSettingDto.supervisorRecipients) as any;
+      }
+
+      if (createSettingDto.certificateConfig) {
+        const config: any = { ...createSettingDto.certificateConfig };
+        // Counters live in number_sequences. A settings page left open must not move them back.
+        for (const field of ['certNextSeq', 'certLastResetPeriod', 'ulrNextSeq', 'ulrLastResetPeriod']) delete config[field];
+        const error = accreditationError(config.ulrAccreditationNo);
+        if (error) throw new BadRequestException(error);
+        createSettingDto.certificateConfig = config;
       }
 
       const { userId, companyId } = createSettingDto;

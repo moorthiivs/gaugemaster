@@ -8,6 +8,7 @@ import { User } from '../users/user.entity';
 import { CalibrationTemplate } from '../calibration-templates/entities/calibration-template.entity';
 import { SettingsService } from '../settings/settings.service';
 import { InstrumentsService } from '../instruments/instruments.service';
+import { NumberingService } from '../numbering/numbering.service';
 import { DataSource } from 'typeorm';
 import { ConflictException } from '@nestjs/common';
 import { createMockRepository } from '../../test/utils/repository.mock';
@@ -17,6 +18,7 @@ describe('CalibrationService', () => {
   let service: CalibrationService;
   let mockCalibrationRepo: ReturnType<typeof createMockRepository>;
   let mockDataSource: any;
+  let numbering: { next: jest.Mock };
   // Repository used by the duplicate-calibration guard (both pre-check and in-transaction check)
   let guardRepo: ReturnType<typeof createMockRepository>;
   let mockManager: any;
@@ -36,6 +38,7 @@ describe('CalibrationService', () => {
       query: jest.fn().mockResolvedValue([]),
       getRepository: jest.fn(repoFor),
     };
+    numbering = { next: jest.fn(async (_manager, kind) => (kind === 'cert' ? 'CERT/2026/0010' : 'ULR/2026/0003')) };
     mockDataSource = {
       transaction: jest.fn(async (cb) => cb(mockManager)),
     };
@@ -73,12 +76,11 @@ describe('CalibrationService', () => {
           },
         },
         { provide: DataSource, useValue: mockDataSource },
+        { provide: NumberingService, useValue: numbering },
       ],
     }).compile();
 
     service = module.get<CalibrationService>(CalibrationService);
-    // Certificate numbering uses its own query runner; it is covered elsewhere, so stub it here
-    jest.spyOn(service, 'generateCertificateNumber').mockResolvedValue('CERT/2026/0010');
   });
 
   describe('duplicate calibration guard', () => {
@@ -100,7 +102,7 @@ describe('CalibrationService', () => {
       });
 
       await expect(service.create(baseDto)).rejects.toThrow(ConflictException);
-      expect(service.generateCertificateNumber).not.toHaveBeenCalled();
+      expect(numbering.next).not.toHaveBeenCalled();
       expect(mockDataSource.transaction).not.toHaveBeenCalled();
     });
 
@@ -113,7 +115,7 @@ describe('CalibrationService', () => {
       } as any);
 
       await expect(service.create(baseDto)).rejects.toThrow(/same calibration date/);
-      expect(service.generateCertificateNumber).not.toHaveBeenCalled();
+      expect(numbering.next).not.toHaveBeenCalled();
     });
 
     it('re-checks under an advisory lock inside the transaction and generates the number only after', async () => {
@@ -124,7 +126,7 @@ describe('CalibrationService', () => {
         ['calibration-create:inst-1'],
       );
       const lockOrder = mockManager.query.mock.invocationCallOrder[0];
-      const certOrder = (service.generateCertificateNumber as jest.Mock).mock.invocationCallOrder[0];
+      const certOrder = numbering.next.mock.invocationCallOrder[0];
       expect(lockOrder).toBeLessThan(certOrder);
       expect(result.certificate_number).toBe('CERT/2026/0010');
     });
@@ -139,7 +141,7 @@ describe('CalibrationService', () => {
       mockManager.getRepository = jest.fn((entity: any) => (entity === Instrument ? instrumentRepo : txCalibrationRepo));
 
       await expect(service.create(baseDto)).rejects.toThrow(ConflictException);
-      expect(service.generateCertificateNumber).not.toHaveBeenCalled();
+      expect(numbering.next).not.toHaveBeenCalled();
     });
   });
 
@@ -193,7 +195,7 @@ describe('CalibrationService', () => {
       const err: any = await service.create(baseDto).catch((e) => e);
       expect(err).toBeInstanceOf(ConflictException);
       expect(err.getResponse().code).toBe('EARLY_RECALIBRATION_REASON_REQUIRED');
-      expect(service.generateCertificateNumber).not.toHaveBeenCalled();
+      expect(numbering.next).not.toHaveBeenCalled();
     });
 
     it('rejects a too-short reason', async () => {
@@ -462,6 +464,72 @@ describe('CalibrationService', () => {
     });
   });
 
+  describe('unique certificate and ULR numbers', () => {
+    const dto: any = {
+      instrument_id: 'inst-1', calibration_date: '2026-10-30', created_by: 'user-1', companyId: 'comp-1',
+      calibration_points: [{ nominal: 10, tolerance: 0.02, ascending_reading: 10 }],
+    };
+    const order = (fn: any) => fn.mock.invocationCallOrder[0];
+
+    it('takes both numbers in the transaction that saves the calibration, and ignores numbers sent by the browser', async () => {
+      const saved = await service.create({ ...dto, ulr_enabled: true, certificate_number: 'FAKE', ulr_number: 'FAKE' });
+      const owner = { companyId: 'comp-1', userId: 'user-1' };
+      expect(numbering.next.mock.calls).toEqual([[mockManager, 'cert', owner], [mockManager, 'ulr', owner]]);
+      expect(saved).toMatchObject({ certificate_number: 'CERT/2026/0010', ulr_number: 'ULR/2026/0003' });
+    });
+
+    it('without ULR, a ULR number sent by the browser is not saved', async () => {
+      const saved = await service.create({ ...dto, ulr_number: 'FAKE' });
+      expect(saved.ulr_number).toBeUndefined();
+    });
+
+    it('needs no second database connection while the number is held', async () => {
+      const instruments = (service as any).instrumentsService;
+      const templates = (service as any).templateRepository;
+      let open = false;
+      const duringTransaction: string[] = [];
+      mockDataSource.transaction.mockImplementation(async (cb: any) => {
+        open = true;
+        try { return await cb(mockManager); } finally { open = false; }
+      });
+      const watch = (name: string, target: any, method: string) => {
+        const original = target[method];
+        target[method] = jest.fn((...args: any[]) => { if (open) duringTransaction.push(name); return original(...args); });
+      };
+      watch('instrument read', instruments, 'findOne');
+      watch('instrument update', instruments, 'update');
+      watch('template', templates, 'findOne');
+      watch('user', (service as any).userRepository, 'findOne');
+      watch('drafts', (service as any).draftRepository, 'delete');
+      watch('settings', (service as any).settingsService, 'findRawForAi');
+
+      await service.create({ ...dto, template_id: 'tpl-1' });
+      expect(instruments.update).toHaveBeenCalled();
+      expect(duringTransaction).toEqual([]);
+    });
+
+    it('turning ULR on later gives one number, also when two people do it together', async () => {
+      const existing = { id: 'cal-1', companyId: 'comp-1', created_by: { id: 'user-1' }, calibration_points: [] };
+      jest.spyOn(service, 'findOne').mockImplementation(async () => ({ ...existing }) as any);
+      expect((await service.update('cal-1', { ulr_enabled: true })).ulr_number).toBe('ULR/2026/0003');
+      expect(numbering.next).toHaveBeenCalledWith(mockManager, 'ulr', { companyId: 'comp-1', userId: 'user-1' });
+
+      mockManager.query.mockResolvedValue([{ ulr_number: 'ULR/2026/0003' }]); // the other person was first
+      numbering.next.mockClear();
+      expect((await service.update('cal-1', { ulr_enabled: true })).ulr_number).toBe('ULR/2026/0003');
+      expect(numbering.next).not.toHaveBeenCalled();
+    });
+
+    it('deleting a calibration leaves the numbers of all other calibrations alone', async () => {
+      const calibration = { id: 'cal-1', companyId: 'comp-1', certificate_number: 'CERT/2026/0001', approval_status: 'Reviewed' };
+      mockCalibrationRepo.findOne.mockResolvedValue(calibration as any);
+      await service.remove('cal-1', { userId: 'admin' }, 'typing mistake');
+      expect(mockManager.update.mock.calls.map((c: any[]) => c[1])).toEqual(['cal-1']);
+      expect(mockManager.update.mock.calls[0][2]).not.toHaveProperty('certificate_number');
+      expect((service as any).settingsService.create).not.toHaveBeenCalled();
+    });
+  });
+
   describe('Bugs 6 and 7: the saved verdict comes from the readings', () => {
     const base: any = { instrument_id: 'inst-1', calibration_date: '2026-10-01', created_by: 'user-1', companyId: 'comp-1' };
     const measured = (reading?: number) => [{ nominal: 10, tolerance: 0.02, ascending_reading: reading, status: 'PASS' }];
@@ -472,7 +540,7 @@ describe('CalibrationService', () => {
         service.create({ ...base, verdict: 'PASS', is_verdict_overridden: true, calibration_points: measured() }),
       ).rejects.toThrow(/reading/i);
       expect(mockManager.save).not.toHaveBeenCalled();
-      expect(service.generateCertificateNumber).not.toHaveBeenCalled();
+      expect(numbering.next).not.toHaveBeenCalled();
     });
 
     it('ignores the verdict sent by the browser', async () => {

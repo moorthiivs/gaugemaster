@@ -68,18 +68,19 @@ export class Setting {
         certSeparator: string;    // Default: "/"
         certYearFormat: string;   // Default: "YYYY" (or "YY")
         certSeqLength: number;    // Default: 5
-        certNextSeq: number;      // Auto-incremented, starts at 0
+        certNextSeq?: number;     // Old counter, only read once. Counters are in number_sequences
         certResetFrequency?: 'never' | 'monthly' | 'yearly' | 'financial_year' | 'custom'; // Default: "never"
         certCustomResetMonths?: number; // In months if custom
         certStartSeq?: number;    // Starting sequence (e.g. 0, so next is 1)
         certLastResetPeriod?: string; // e.g. "2026-10", "2026", "FY2026"
 
         // ULR Number Format
+        ulrAccreditationNo?: string; // NABL accreditation no.; when set, the ULR follows the NABL format
         ulrPrefix: string;        // Default: "ULR"
         ulrSeparator: string;     // Default: "/"
         ulrYearFormat: string;    // Default: "YYYY"
         ulrSeqLength: number;     // Default: 5
-        ulrNextSeq: number;       // Auto-incremented, starts at 0
+        ulrNextSeq?: number;      // Old counter, only read once
         ulrResetFrequency?: 'never' | 'monthly' | 'yearly' | 'financial_year' | 'custom'; // Default: "never"
         ulrCustomResetMonths?: number;
         ulrStartSeq?: number;

@@ -17,6 +17,8 @@ import { AuthGuard } from '@nestjs/passport';
 import type { Response } from 'express';
 import { CalibrationService } from './calibration.service';
 import { CertificateService } from './certificate.service';
+import { NumberingService } from '../numbering/numbering.service';
+import type { NumberKind } from '../numbering/number-format';
 import { CreateCalibrationDto } from './dto/create-calibration.dto';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -36,6 +38,7 @@ export class CalibrationController {
   constructor(
     private readonly calibrationService: CalibrationService,
     private readonly certificateService: CertificateService,
+    private readonly numbering: NumberingService,
   ) {}
 
   @Post()
@@ -281,9 +284,28 @@ export class CalibrationController {
     @Query('companyId') companyId: string,
     @Req() req: any,
   ) {
-    return req.user?.isSuperAdmin
-      ? this.calibrationService.getNextNumbers(userId, companyId)
-      : this.calibrationService.getNextNumbers(req.user.userId, resolveCompanyScope(req.user)!);
+    return this.numbering.preview(
+      req.user?.isSuperAdmin ? { userId, companyId } : this.numberOwner(req),
+    );
+  }
+
+  /** Counters of the caller's own company, for the settings screen. */
+  @Get('number-counter')
+  @RequirePermission('settings', 'view')
+  async getNumberCounter(@Req() req: any) {
+    return this.numbering.preview(this.numberOwner(req));
+  }
+
+  @Post('number-counter')
+  @RequirePermission('settings', 'edit')
+  async setNumberCounter(@Body() body: { kind: NumberKind; lastNumber: number }, @Req() req: any) {
+    if (body?.kind !== 'cert' && body?.kind !== 'ulr') throw new BadRequestException('Unknown kind of number.');
+    await this.numbering.setLastNumber(body.kind, body.lastNumber, this.numberOwner(req));
+    return this.numbering.preview(this.numberOwner(req));
+  }
+
+  private numberOwner(req: any) {
+    return { userId: req.user.userId, companyId: resolveCompanyScope(req.user) || undefined };
   }
 
   @Get('instrument/:instrumentId')
@@ -327,26 +349,17 @@ export class CalibrationController {
     return this.calibrationService.getAuditLogs(id);
   }
 
-  @Get(':id/resequence-preview')
-  @TenantRecord(Calibration)
-  @RequirePermission('calibrations', 'delete')
-  async getResequencePreview(@Param('id') id: string, @Req() req: any) {
-    return this.calibrationService.getResequencePreview(id, req.user);
-  }
-
   @Delete(':id')
   @TenantRecord(Calibration)
   @RequirePermission('calibrations', 'delete')
   async remove(
     @Param('id') id: string,
     @Req() req: any,
-    @Query('resequence') resequence?: string,
     @Query('reason') queryReason?: string,
     @Body('reason') bodyReason?: string,
   ) {
-    const shouldResequence = resequence === 'true' || resequence === '1';
     const reason = bodyReason || queryReason;
-    return this.calibrationService.remove(id, shouldResequence, req.user, reason);
+    return this.calibrationService.remove(id, req.user, reason);
   }
 
   private async generateAndStoreCertificatePdf(

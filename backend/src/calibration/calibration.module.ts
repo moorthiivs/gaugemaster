@@ -11,6 +11,7 @@ import { ReportTemplatesModule } from '../report-templates/report-templates.modu
 import { InstrumentsModule } from '../instruments/instruments.module';
 
 import { CalibrationTemplate } from '../calibration-templates/entities/calibration-template.entity';
+import { NumberingModule } from '../numbering/numbering.module';
 import { User } from 'src/users/user.entity';
 import { PermissionsGuard } from 'src/auth/permissions.guard';
 
@@ -20,6 +21,7 @@ import { PermissionsGuard } from 'src/auth/permissions.guard';
     SettingsModule,
     ReportTemplatesModule,
     InstrumentsModule,
+    NumberingModule,
   ],
   controllers: [CalibrationController],
   providers: [CalibrationService, CertificateService, PermissionsGuard],

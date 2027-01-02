@@ -140,12 +140,12 @@ export interface CertificateConfig {
   certSeparator: string;
   certYearFormat: string;
   certSeqLength: number;
-  certNextSeq: number;
+  certNextSeq?: number;
   ulrPrefix: string;
   ulrSeparator: string;
   ulrYearFormat: string;
   ulrSeqLength: number;
-  ulrNextSeq: number;
+  ulrNextSeq?: number;
 }
 
 /**

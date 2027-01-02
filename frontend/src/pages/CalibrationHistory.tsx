@@ -36,8 +36,6 @@ import {
   downloadCertificate,
   getCalibrationAuditLogs,
   deleteCalibration,
-  getResequencePreview,
-  ResequencePreviewData,
 } from "@/lib/calibrationActions";
 import { getInstrument } from "@/lib/instrumentActions";
 import { CalibrationRecord, CalibrationAuditLog } from "@/types/calibration";
@@ -54,14 +52,6 @@ import {
   DialogTitle,
   DialogDescription,
 } from "@/components/ui/dialog";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 
 const CalibrationPointsDiff = ({
   oldPoints,
@@ -173,30 +163,12 @@ export default function CalibrationHistory() {
   const [selectedDeleteCalibration, setSelectedDeleteCalibration] =
     useState<CalibrationRecord | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const [resequenceChoice, setResequenceChoice] = useState<
-    "resequence" | "keep"
-  >("resequence");
-  const [resequencePreview, setResequencePreview] =
-    useState<ResequencePreviewData | null>(null);
-  const [loadingPreview, setLoadingPreview] = useState(false);
   const [deleteReason, setDeleteReason] = useState("");
 
-  const handleOpenDeleteModal = async (cal: CalibrationRecord) => {
+  const handleOpenDeleteModal = (cal: CalibrationRecord) => {
     setSelectedDeleteCalibration(cal);
-    setResequenceChoice("resequence");
-    setResequencePreview(null);
     setDeleteReason("");
     setDeleteModalOpen(true);
-    setLoadingPreview(true);
-    try {
-      const data = await getResequencePreview(cal.id);
-      setResequencePreview(data);
-    } catch (err) {
-      console.warn("Could not fetch resequence preview:", err);
-      setResequencePreview(null);
-    } finally {
-      setLoadingPreview(false);
-    }
   };
 
   const handleOpenAuditLogs = async (cal: CalibrationRecord) => {
@@ -217,23 +189,11 @@ export default function CalibrationHistory() {
     if (!selectedDeleteCalibration || !id) return;
     setDeleting(true);
     try {
-      const shouldResequence = (resequencePreview?.canResequence ?? false) && resequenceChoice === "resequence";
-      await deleteCalibration(selectedDeleteCalibration.id, shouldResequence, deleteReason.trim() || undefined);
-      const affectedCount =
-        resequencePreview?.affectedCalibrations?.length || 0;
-      if (shouldResequence && affectedCount > 0) {
-        toast.success(
-          `Calibration ${selectedDeleteCalibration.certificate_number || ""} moved to Trash & ${affectedCount} subsequent certificates renumbered.`,
-        );
-      } else {
-        toast.success(
-          "Calibration record moved to Trash and instrument dates rolled back",
-        );
-      }
+      await deleteCalibration(selectedDeleteCalibration.id, deleteReason.trim() || undefined);
+      toast.success("Calibration record moved to Trash and instrument dates rolled back");
       setDeleteModalOpen(false);
       setSelectedDeleteCalibration(null);
       setDeleteReason("");
-      setResequencePreview(null);
       const [inst, hist] = await Promise.all([
         getInstrument(id),
         getCalibrationHistory(id),
@@ -762,7 +722,7 @@ export default function CalibrationHistory() {
         </DialogContent>
       </Dialog>
 
-      {/* Smart Delete Confirmation Modal with Resequence Options & Preview */}
+      {/* Delete Confirmation Modal */}
       <Dialog open={deleteModalOpen} onOpenChange={setDeleteModalOpen}>
         <DialogContent className="sm:max-w-2xl max-h-[90vh] flex flex-col p-0 gap-0 overflow-hidden">
           <DialogHeader className="p-4 border-b bg-amber-50/50 dark:bg-amber-950/20">
@@ -786,231 +746,6 @@ export default function CalibrationHistory() {
           </DialogHeader>
 
           <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
-            {loadingPreview ? (
-              <div className="py-8 flex flex-col items-center justify-center gap-2 text-muted-foreground">
-                <Loader2 className="w-6 h-6 animate-spin text-primary" />
-                <p className="text-xs">
-                  Analyzing certificate sequence and subsequent records...
-                </p>
-              </div>
-            ) : resequencePreview &&
-              resequencePreview.canResequence &&
-              resequencePreview.affectedCalibrations.length > 0 ? (
-              <div className="space-y-4">
-                <div className="space-y-1">
-                  <p className="font-semibold text-foreground">
-                    Sequence Reassignment Options
-                  </p>
-                  <p className="text-muted-foreground text-xs">
-                    This calibration is followed by{" "}
-                    <strong>
-                      {resequencePreview.affectedCalibrations.length}
-                    </strong>{" "}
-                    subsequent certificate(s). Select how you would like to
-                    handle downstream sequence numbers:
-                  </p>
-                </div>
-
-                {resequencePreview?.isIssuedOrApproved && (
-                  <div className="p-2.5 rounded-lg bg-amber-500/15 border border-amber-500/30 text-xs text-amber-900 dark:text-amber-200">
-                    <strong>Super Admin Notice:</strong> This calibration is officially Approved/Issued. Resequencing downstream numbers will alter already-issued certificate numbers.
-                  </div>
-                )}
-
-                {/* Option Choice Cards */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  <div
-                    onClick={() => setResequenceChoice("resequence")}
-                    className={`cursor-pointer p-3 rounded-xl border-2 transition-all ${
-                      resequenceChoice === "resequence"
-                        ? "border-primary bg-primary/5 shadow-xs"
-                        : "border-border hover:border-primary/40 bg-card"
-                    }`}
-                  >
-                    <div className="flex items-start gap-2.5">
-                      <input
-                        type="radio"
-                        name="resequenceChoiceHistory"
-                        checked={resequenceChoice === "resequence"}
-                        onChange={() => setResequenceChoice("resequence")}
-                        className="mt-0.5 cursor-pointer"
-                      />
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-1.5">
-                          <p className="font-bold text-foreground">
-                            Reassign Sequence
-                          </p>
-                          <Badge
-                            variant="outline"
-                            className="text-[10px] bg-primary/10 text-primary border-primary/20 font-semibold px-1.5 py-0"
-                          >
-                            Recommended
-                          </Badge>
-                        </div>
-                        <p className="text-[11px] text-muted-foreground leading-normal">
-                          Shifts downstream certificate numbers back by 1 from
-                          deleted record to end. Prevents sequence gaps.
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div
-                    onClick={() => setResequenceChoice("keep")}
-                    className={`cursor-pointer p-3 rounded-xl border-2 transition-all ${
-                      resequenceChoice === "keep"
-                        ? "border-amber-500 bg-amber-50/20 dark:bg-amber-950/20 shadow-xs"
-                        : "border-border hover:border-amber-400/40 bg-card"
-                    }`}
-                  >
-                    <div className="flex items-start gap-2.5">
-                      <input
-                        type="radio"
-                        name="resequenceChoiceHistory"
-                        checked={resequenceChoice === "keep"}
-                        onChange={() => setResequenceChoice("keep")}
-                        className="mt-0.5 cursor-pointer"
-                      />
-                      <div className="space-y-1">
-                        <p className="font-bold text-foreground">
-                          Keep Existing Numbers
-                        </p>
-                        <p className="text-[11px] text-muted-foreground leading-normal">
-                          Leaves downstream certificates as-is. Creates an
-                          intentional gap in the certificate number sequence.
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Preview Diff Table if resequence selected */}
-                {resequenceChoice === "resequence" ? (
-                  <div className="space-y-2 pt-1">
-                    <div className="flex items-center justify-between">
-                      <p className="font-semibold text-[11px] uppercase tracking-wider text-muted-foreground">
-                        Sequence Number Shift Preview (
-                        {resequencePreview.affectedCalibrations.length + 1}{" "}
-                        Records)
-                      </p>
-                      <span className="text-[11px] text-muted-foreground">
-                        Next Counter:{" "}
-                        <strong className="text-foreground font-mono">
-                          {resequencePreview.currentNextSeq}
-                        </strong>{" "}
-                        →{" "}
-                        <strong className="text-primary font-mono">
-                          {resequencePreview.newNextSeq}
-                        </strong>
-                      </span>
-                    </div>
-
-                    <div className="border rounded-xl overflow-hidden shadow-2xs">
-                      <Table className="text-xs">
-                        <TableHeader className="bg-muted/70">
-                          <TableRow>
-                            <TableHead className="py-2 font-bold text-foreground">
-                              Instrument
-                            </TableHead>
-                            <TableHead className="py-2 font-bold text-foreground">
-                              Current Cert No
-                            </TableHead>
-                            <TableHead className="py-2 w-6 text-center"></TableHead>
-                            <TableHead className="py-2 font-bold text-foreground">
-                              Updated Cert No
-                            </TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {/* Deleted Target Row */}
-                          <TableRow className="bg-red-50/30 dark:bg-red-950/20 border-b">
-                            <TableCell className="py-2 font-medium">
-                              <div>
-                                <p className="font-semibold text-foreground">
-                                  {resequencePreview.targetCalibration
-                                    .instrumentName ||
-                                    instrument?.name ||
-                                    "Selected Item"}
-                                </p>
-                                <p className="text-[10px] text-muted-foreground font-mono">
-                                  {resequencePreview.targetCalibration.idCode ||
-                                    instrument?.id_code ||
-                                    ""}
-                                </p>
-                              </div>
-                            </TableCell>
-                            <TableCell className="py-2 font-mono font-bold text-red-600">
-                              {
-                                resequencePreview.targetCalibration
-                                  .certificate_number
-                              }
-                            </TableCell>
-                            <TableCell className="py-2 text-center text-muted-foreground">
-                              →
-                            </TableCell>
-                            <TableCell className="py-2">
-                              <Badge
-                                variant="destructive"
-                                className="text-[10px] font-bold"
-                              >
-                                DELETED (REMOVED)
-                              </Badge>
-                            </TableCell>
-                          </TableRow>
-
-                          {/* Downstream Affected Rows */}
-                          {resequencePreview.affectedCalibrations.map(
-                            (item) => (
-                              <TableRow
-                                key={item.id}
-                                className="hover:bg-muted/30 transition-colors"
-                              >
-                                <TableCell className="py-2 font-medium">
-                                  <div>
-                                    <p className="font-semibold text-foreground">
-                                      {item.instrumentName || "Instrument"}
-                                    </p>
-                                    <p className="text-[10px] text-muted-foreground font-mono">
-                                      {item.idCode || ""}
-                                    </p>
-                                  </div>
-                                </TableCell>
-                                <TableCell className="py-2 font-mono text-muted-foreground line-through">
-                                  {item.oldCertificateNumber}
-                                </TableCell>
-                                <TableCell className="py-2 text-center text-muted-foreground font-bold">
-                                  →
-                                </TableCell>
-                                <TableCell className="py-2">
-                                  <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-mono font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-300">
-                                    {item.newCertificateNumber}
-                                  </span>
-                                </TableCell>
-                              </TableRow>
-                            ),
-                          )}
-                        </TableBody>
-                      </Table>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="p-3 rounded-xl border border-amber-200 bg-amber-50/50 dark:bg-amber-950/20 text-amber-800 dark:text-amber-300 text-xs">
-                    <p className="font-semibold">Gap Notice:</p>
-                    <p className="text-[11px] mt-0.5">
-                      Subsequent records will retain current numbers (
-                      {resequencePreview.affectedCalibrations
-                        .map((c) => c.oldCertificateNumber)
-                        .join(", ")}
-                      ). The number{" "}
-                      <strong>
-                        {resequencePreview.targetCalibration.certificate_number}
-                      </strong>{" "}
-                      will be skipped permanently.
-                    </p>
-                  </div>
-                )}
-              </div>
-            ) : (
               <div className="space-y-3">
                 <p className="text-muted-foreground">
                   Are you sure you want to delete calibration record{" "}
@@ -1023,34 +758,10 @@ export default function CalibrationHistory() {
                 <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-xs text-amber-800 dark:text-amber-300">
                   This calibration will be moved to the <strong>Trash (Recovery Center)</strong> and can be restored at any time.
                 </div>
-                {resequencePreview?.isIssuedOrApproved && (
-                  <div className="p-3 rounded-lg bg-blue-500/10 border border-blue-500/20 text-xs text-blue-900 dark:text-blue-300 space-y-1">
-                    <p className="font-semibold flex items-center gap-1.5">
-                      <AlertTriangle className="h-4 w-4 text-blue-600 shrink-0" />
-                      ISO/IEC 17025 Compliance Protection
-                    </p>
-                    <p className="text-muted-foreground text-[11px]">
-                      This calibration is officially Approved/Issued. Certificate numbers cannot be renumbered to protect certificate integrity and audit compliance. It will be safely voided without altering other certificate numbers.
-                    </p>
-                  </div>
-                )}
-                {resequencePreview &&
-                  resequencePreview.affectedCalibrations.length === 0 && (
-                    <div className="p-3 rounded-lg bg-primary/5 border border-primary/20 text-xs space-y-1">
-                      <p className="font-semibold text-primary">
-                        Sequence Counter Adjustment
-                      </p>
-                      <p className="text-muted-foreground text-[11px]">
-                        This is the latest issued certificate in the current
-                        series. Deleting it will adjust the next sequence
-                        counter from{" "}
-                        <strong>{resequencePreview.currentNextSeq}</strong> to{" "}
-                        <strong>{resequencePreview.newNextSeq}</strong>.
-                      </p>
-                    </div>
-                  )}
+                <div className="p-2.5 rounded-lg bg-primary/5 border border-primary/20 text-xs text-muted-foreground">
+                  The number <strong className="font-mono text-foreground">{selectedDeleteCalibration?.certificate_number}</strong> stays reserved for this record and is not used again. The numbers of other certificates do not change.
+                </div>
               </div>
-            )}
 
             {/* Deletion Reason Input */}
             <div className="space-y-1.5 p-3 rounded-lg border bg-muted/20">
@@ -1100,12 +811,7 @@ export default function CalibrationHistory() {
               ) : (
                 <Trash2 className="w-3.5 h-3.5 mr-1" />
               )}
-              {resequencePreview &&
-              resequencePreview.canResequence &&
-              resequencePreview.affectedCalibrations.length > 0 &&
-              resequenceChoice === "resequence"
-                ? "Move & Reassign Sequence"
-                : "Move Calibration to Trash"}
+              Move Calibration to Trash
             </Button>
           </div>
         </DialogContent>

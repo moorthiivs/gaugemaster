@@ -9,6 +9,7 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import PdfPrinter from 'pdfmake';
 import { CertificateService } from './certificate.service';
 import { CalibrationController } from './calibration.controller';
+import { NumberingService } from '../numbering/numbering.service';
 import { CalibrationService } from './calibration.service';
 import { Calibration } from './calibration.entity';
 import { TENANT_RECORD_KEY } from '../common/tenant.decorators';
@@ -54,6 +55,7 @@ describe('CertificateService & CalibrationController (Company Certificate Config
       providers: [
         CertificateService,
         { provide: CalibrationService, useValue: mockCalibrationService },
+        { provide: NumberingService, useValue: {} },
         { provide: SettingsService, useValue: mockSettingsService },
         { provide: ReportTemplatesService, useValue: mockReportTemplatesService },
         { provide: getRepositoryToken(User), useValue: createMockRepository() },

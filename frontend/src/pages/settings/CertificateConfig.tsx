@@ -16,20 +16,17 @@ interface CertConfig {
   certSeparator: string;
   certYearFormat: string;
   certSeqLength: number;
-  certNextSeq: number;
   certResetFrequency?: 'never' | 'monthly' | 'yearly' | 'financial_year' | 'custom';
   certCustomResetMonths?: number;
   certStartSeq?: number;
-  certLastResetPeriod?: string;
+  ulrAccreditationNo?: string;
   ulrPrefix: string;
   ulrSeparator: string;
   ulrYearFormat: string;
   ulrSeqLength: number;
-  ulrNextSeq: number;
   ulrResetFrequency?: 'never' | 'monthly' | 'yearly' | 'financial_year' | 'custom';
   ulrCustomResetMonths?: number;
   ulrStartSeq?: number;
-  ulrLastResetPeriod?: string;
   headerCompanyName: string;
   headerCompanySubtitle: string;
   headerRightBoxText1: string;
@@ -62,20 +59,17 @@ const DEFAULTS: CertConfig = {
   certSeparator: "/",
   certYearFormat: "YYYY",
   certSeqLength: 5,
-  certNextSeq: 0,
   certResetFrequency: "never",
   certCustomResetMonths: 1,
   certStartSeq: 0,
-  certLastResetPeriod: "",
+  ulrAccreditationNo: "",
   ulrPrefix: "ULR",
   ulrSeparator: "/",
   ulrYearFormat: "YYYY",
   ulrSeqLength: 5,
-  ulrNextSeq: 0,
   ulrResetFrequency: "never",
   ulrCustomResetMonths: 1,
   ulrStartSeq: 0,
-  ulrLastResetPeriod: "",
   headerCompanyName: "Company Name",
   headerCompanySubtitle: "(CALIBRATION LABORATORY)",
   headerRightBoxText1: "NABL / LAB",
@@ -101,6 +95,68 @@ const DEFAULTS: CertConfig = {
   showStandardReference: false,
 };
 
+interface NumberCounters {
+  nextCertNumber: string;
+  nextUlrNumber: string;
+  certLastNumber: number;
+  ulrLastNumber: number;
+}
+
+const serverMessage = (err: any, fallback: string): string => {
+  const message = err?.response?.data?.message;
+  return (Array.isArray(message) ? message[0] : message) || fallback;
+};
+
+/** Shows the last used number. The server accepts a change only when no used number would come back. */
+function LastUsedNumber({ kind, value, onChanged }: {
+  kind: "cert" | "ulr";
+  value?: number;
+  onChanged: (counters: NumberCounters) => void;
+}) {
+  const [draft, setDraft] = useState("");
+  const [saving, setSaving] = useState(false);
+  useEffect(() => setDraft(value === undefined ? "" : String(value)), [value]);
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      const res = await httpClient.post("/calibrations/number-counter", { kind, lastNumber: Number(draft) });
+      onChanged(res.data);
+      toast.success("Last used number changed");
+    } catch (err) {
+      toast.error(serverMessage(err, "Could not change the number"));
+      setDraft(value === undefined ? "" : String(value));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const changed = draft !== "" && Number(draft) !== value;
+  return (
+    <div className="space-y-1.5">
+      <Label htmlFor={`last-used-${kind}`} className="text-xs font-semibold">Last Used Number</Label>
+      <div className="flex items-center gap-1.5">
+        <Input
+          id={`last-used-${kind}`}
+          type="number"
+          min={0}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          disabled={value === undefined}
+        />
+        {changed && (
+          <Button type="button" variant="outline" size="sm" className="h-9" onClick={save} disabled={saving}>
+            {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : "Change"}
+          </Button>
+        )}
+      </div>
+      <p className="text-[10px] text-muted-foreground">
+        Change it only to continue from another system. A used number can never come back.
+      </p>
+    </div>
+  );
+}
+
 export default function CertificateConfig() {
   const { user } = useAuth();
   const [config, setConfig] = useState<CertConfig>({ ...DEFAULTS });
@@ -108,6 +164,14 @@ export default function CertificateConfig() {
   const [saving, setSaving] = useState(false);
   const [logoUploading, setLogoUploading] = useState(false);
   const logoFileRef = useRef<HTMLInputElement>(null);
+  const [counters, setCounters] = useState<NumberCounters | null>(null);
+  const [edited, setEdited] = useState(false);
+
+  const loadCounters = () =>
+    httpClient
+      .get("/calibrations/number-counter")
+      .then((res) => setCounters(res.data))
+      .catch((err) => console.error("Failed to load the number counters:", err));
 
   const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -135,6 +199,7 @@ export default function CertificateConfig() {
   useEffect(() => {
     if (!user?.id || !user?.companyId) return;
     setLoading(true);
+    loadCounters();
     httpClient
       .get("/settings/fetchmailconfig", { params: { userId: user.id, companyId: user.companyId } })
       .then((res) => {
@@ -157,10 +222,12 @@ export default function CertificateConfig() {
         certificateConfig: config,
       });
       invalidateCertificateConfigCache();
+      setEdited(false);
+      await loadCounters();
       toast.success("Certificate configuration saved!");
     } catch (err) {
       console.error("Failed to save certificate configuration:", err);
-      toast.error("Failed to save configuration");
+      toast.error(serverMessage(err, "Failed to save configuration"));
     } finally {
       setSaving(false);
     }
@@ -246,28 +313,16 @@ export default function CertificateConfig() {
     };
   };
 
-  const previewCert = () => {
-    const year = config.certYearFormat === "YY"
-      ? String(new Date().getFullYear()).slice(-2)
-      : String(new Date().getFullYear());
-    const seq = String((config.certNextSeq || 0) + 1).padStart(config.certSeqLength, "0");
-    return `${config.certPrefix}${config.certSeparator}${year}${config.certSeparator}${seq}`;
-  };
-
-  const previewUlr = () => {
-    const year = config.ulrYearFormat === "YY"
-      ? String(new Date().getFullYear()).slice(-2)
-      : String(new Date().getFullYear());
-    const seq = String((config.ulrNextSeq || 0) + 1).padStart(config.ulrSeqLength, "0");
-    return `${config.ulrPrefix}${config.ulrSeparator}${year}${config.ulrSeparator}${seq}`;
-  };
-
   const update = (field: keyof CertConfig, value: any) => {
     setConfig((prev) => ({ ...prev, [field]: value }));
+    setEdited(true);
   };
 
+  const nablUlr = !!config.ulrAccreditationNo?.trim();
+  const previewNote = edited ? "Save to see the next number with your changes" : null;
+
   const certPeriodInfo = getPeriodBadge(config.certResetFrequency, config.certCustomResetMonths);
-  const ulrPeriodInfo = getPeriodBadge(config.ulrResetFrequency, config.ulrCustomResetMonths);
+  const ulrPeriodInfo = getPeriodBadge(nablUlr ? "yearly" : config.ulrResetFrequency, config.ulrCustomResetMonths);
 
   if (loading) {
     return (
@@ -355,10 +410,10 @@ export default function CertificateConfig() {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="never">Continuous (Never Reset)</SelectItem>
-                  <SelectItem value="monthly">Monthly Reset (01 to end of month)</SelectItem>
+                  <SelectItem value="monthly">Monthly Reset (month is added to the number)</SelectItem>
                   <SelectItem value="yearly">Yearly Reset (Once a Year, Jan 1)</SelectItem>
-                  <SelectItem value="financial_year">Financial Year (Apr 1 - Mar 31)</SelectItem>
-                  <SelectItem value="custom">Custom Interval (Every N Months)</SelectItem>
+                  <SelectItem value="financial_year">Financial Year (Apr 1 - Mar 31, shown as 2026-27)</SelectItem>
+                  <SelectItem value="custom">Custom Interval (start month is added to the number)</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -420,34 +475,7 @@ export default function CertificateConfig() {
               <p className="text-[10px] text-muted-foreground">0 issues 0001 upon reset</p>
             </div>
 
-            <div className="space-y-1.5">
-              <Label className="text-xs font-semibold">Current Sequence Counter</Label>
-              <div className="flex items-center gap-1.5">
-                <Input
-                  type="number"
-                  min={0}
-                  value={config.certNextSeq ?? 0}
-                  onChange={(e) => update("certNextSeq", Math.max(0, parseInt(e.target.value) || 0))}
-                  placeholder="Current counter"
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  title="Reset counter to start sequence"
-                  className="h-9 px-2.5 text-xs gap-1 whitespace-nowrap text-amber-600 hover:text-amber-700"
-                  onClick={() => {
-                    const start = config.certStartSeq ?? 0;
-                    update("certNextSeq", start);
-                    toast.success(`Certificate sequence counter reset to ${start}. Click Save to apply.`);
-                  }}
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  Reset
-                </Button>
-              </div>
-              <p className="text-[10px] text-muted-foreground">Issued count in active period</p>
-            </div>
+            <LastUsedNumber kind="cert" value={counters?.certLastNumber} onChanged={setCounters} />
           </div>
 
           {/* Preview */}
@@ -455,7 +483,8 @@ export default function CertificateConfig() {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
                 <p className="text-xs text-muted-foreground">Next Certificate Number Preview</p>
-                <p className="text-xl font-mono font-bold text-primary tracking-wider">{previewCert()}</p>
+                <p className="text-xl font-mono font-bold text-primary tracking-wider">{counters?.nextCertNumber ?? "—"}</p>
+                {previewNote && <p className="text-[11px] text-amber-600 mt-0.5">{previewNote}</p>}
               </div>
               <div className="sm:text-right">
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-primary/10 text-primary border border-primary/20">
@@ -467,7 +496,7 @@ export default function CertificateConfig() {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between pt-2 border-t border-primary/10 text-[11px] text-muted-foreground gap-1">
               <span>{certPeriodInfo.desc}</span>
               <span className="font-mono font-semibold text-foreground">
-                Current sequence: {config.certNextSeq || 0} issued
+                Last used number: {counters?.certLastNumber ?? "—"}
               </span>
             </div>
           </div>
@@ -481,176 +510,175 @@ export default function CertificateConfig() {
             <ShieldCheck className="w-5 h-5 text-emerald-600" />
             <div>
               <CardTitle className="text-base">ULR Number Format</CardTitle>
-              <CardDescription className="text-xs">Configure how ULR (Unique Lab Reference) numbers are generated and reset</CardDescription>
+              <CardDescription className="text-xs">Unique Laboratory Report number, for certificates within the NABL scope</CardDescription>
             </div>
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="space-y-1.5">
-              <Label className="text-xs">Prefix</Label>
+              <Label htmlFor="ulr-accreditation" className="text-xs font-semibold">NABL Accreditation Number</Label>
               <Input
-                value={config.ulrPrefix}
-                onChange={(e) => update("ulrPrefix", e.target.value)}
-                placeholder="ULR"
+                id="ulr-accreditation"
+                value={config.ulrAccreditationNo || ""}
+                onChange={(e) => update("ulrAccreditationNo", e.target.value)}
+                placeholder="CC-1234 or NABLC0626MP10001"
               />
+              <p className="text-[10px] text-muted-foreground">
+                The ULR is then made in the NABL format: accreditation number, year (2 digits) and 8 digits that restart every January.
+              </p>
             </div>
-            <div className="space-y-1.5">
-              <Label className="text-xs">Separator</Label>
-              <Select value={config.ulrSeparator} onValueChange={(v) => update("ulrSeparator", v)}>
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="/">/</SelectItem>
-                  <SelectItem value="-">-</SelectItem>
-                  <SelectItem value="_">_</SelectItem>
-                  <SelectItem value=".">.</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-xs">Year Format</Label>
-              <Select value={config.ulrYearFormat} onValueChange={(v) => update("ulrYearFormat", v)}>
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="YYYY">YYYY (2026)</SelectItem>
-                  <SelectItem value="YY">YY (26)</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-xs">Sequence Digits</Label>
-              <Select value={String(config.ulrSeqLength)} onValueChange={(v) => update("ulrSeqLength", parseInt(v))}>
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="3">3 digits (001)</SelectItem>
-                  <SelectItem value="4">4 digits (0001)</SelectItem>
-                  <SelectItem value="5">5 digits (00001)</SelectItem>
-                  <SelectItem value="6">6 digits (000001)</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-
-          {/* ULR Reset Options Row */}
-          <div className="pt-3 border-t border-border/60 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="space-y-1.5">
-              <Label className="text-xs font-semibold">Sequence Reset Frequency</Label>
-              <Select
-                value={config.ulrResetFrequency || "never"}
-                onValueChange={(v: any) => update("ulrResetFrequency", v)}
-              >
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="never">Continuous (Never Reset)</SelectItem>
-                  <SelectItem value="monthly">Monthly Reset (01 to end of month)</SelectItem>
-                  <SelectItem value="yearly">Yearly Reset (Once a Year, Jan 1)</SelectItem>
-                  <SelectItem value="financial_year">Financial Year (Apr 1 - Mar 31)</SelectItem>
-                  <SelectItem value="custom">Custom Interval (Every N Months)</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-
-            {config.ulrResetFrequency === "custom" && (
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <Label className="text-xs font-semibold">Custom Interval (Months)</Label>
-                  <span className="text-[10px] text-muted-foreground font-mono">
-                    {(config.ulrCustomResetMonths ?? 1) >= 12
-                      ? `${Math.floor((config.ulrCustomResetMonths ?? 1) / 12)}y ${(config.ulrCustomResetMonths ?? 1) % 12}m`
-                      : `${config.ulrCustomResetMonths ?? 1} mo`}
-                  </span>
-                </div>
-                <Input
-                  type="number"
-                  min={1}
-                  max={120}
-                  value={config.ulrCustomResetMonths ?? 1}
-                  onChange={(e) => update("ulrCustomResetMonths", Math.min(120, Math.max(1, parseInt(e.target.value) || 1)))}
-                  placeholder="e.g. 3 for quarterly"
-                />
-                <div className="flex items-center gap-1 flex-wrap pt-0.5">
-                  {[
-                    { label: "1M", val: 1 },
-                    { label: "2M", val: 2 },
-                    { label: "3M (Q)", val: 3 },
-                    { label: "6M (Half)", val: 6 },
-                    { label: "12M (1Y)", val: 12 },
-                    { label: "24M (2Y)", val: 24 },
-                    { label: "36M (3Y)", val: 36 },
-                  ].map((chip) => (
-                    <button
-                      key={chip.val}
-                      type="button"
-                      onClick={() => update("ulrCustomResetMonths", chip.val)}
-                      className={`text-[10px] px-1.5 py-0.5 rounded border transition-colors ${
-                        config.ulrCustomResetMonths === chip.val
-                          ? "bg-primary text-primary-foreground border-primary font-semibold"
-                          : "bg-muted/50 hover:bg-muted text-muted-foreground border-border"
-                      }`}
-                    >
-                      {chip.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
+            {nablUlr && (
+              <LastUsedNumber kind="ulr" value={counters?.ulrLastNumber} onChanged={setCounters} />
             )}
-
-            <div className="space-y-1.5">
-              <Label className="text-xs font-semibold">Start Sequence Base</Label>
-              <Input
-                type="number"
-                min={0}
-                value={config.ulrStartSeq ?? 0}
-                onChange={(e) => update("ulrStartSeq", Math.max(0, parseInt(e.target.value) || 0))}
-                placeholder="0 (starts from 1)"
-              />
-              <p className="text-[10px] text-muted-foreground">0 issues 0001 upon reset</p>
-            </div>
-
-            <div className="space-y-1.5">
-              <Label className="text-xs font-semibold">Current Sequence Counter</Label>
-              <div className="flex items-center gap-1.5">
-                <Input
-                  type="number"
-                  min={0}
-                  value={config.ulrNextSeq ?? 0}
-                  onChange={(e) => update("ulrNextSeq", Math.max(0, parseInt(e.target.value) || 0))}
-                  placeholder="Current counter"
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  title="Reset ULR counter to start sequence"
-                  className="h-9 px-2.5 text-xs gap-1 whitespace-nowrap text-amber-600 hover:text-amber-700"
-                  onClick={() => {
-                    const start = config.ulrStartSeq ?? 0;
-                    update("ulrNextSeq", start);
-                    toast.success(`ULR sequence counter reset to ${start}. Click Save to apply.`);
-                  }}
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  Reset
-                </Button>
-              </div>
-              <p className="text-[10px] text-muted-foreground">Issued count in active period</p>
-            </div>
           </div>
+
+          {!nablUlr && (
+            <>
+              <div className="rounded-lg border border-amber-300 bg-amber-50 dark:bg-amber-950/20 p-3 text-xs text-amber-800 dark:text-amber-300">
+                Without the accreditation number the ULR uses the format below. This is not the NABL format.
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="space-y-1.5">
+                  <Label className="text-xs">Prefix</Label>
+                  <Input
+                    value={config.ulrPrefix}
+                    onChange={(e) => update("ulrPrefix", e.target.value)}
+                    placeholder="ULR"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs">Separator</Label>
+                  <Select value={config.ulrSeparator} onValueChange={(v) => update("ulrSeparator", v)}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="/">/</SelectItem>
+                      <SelectItem value="-">-</SelectItem>
+                      <SelectItem value="_">_</SelectItem>
+                      <SelectItem value=".">.</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs">Year Format</Label>
+                  <Select value={config.ulrYearFormat} onValueChange={(v) => update("ulrYearFormat", v)}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="YYYY">YYYY (2026)</SelectItem>
+                      <SelectItem value="YY">YY (26)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs">Sequence Digits</Label>
+                  <Select value={String(config.ulrSeqLength)} onValueChange={(v) => update("ulrSeqLength", parseInt(v))}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="3">3 digits (001)</SelectItem>
+                      <SelectItem value="4">4 digits (0001)</SelectItem>
+                      <SelectItem value="5">5 digits (00001)</SelectItem>
+                      <SelectItem value="6">6 digits (000001)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+
+              {/* ULR Reset Options Row */}
+              <div className="pt-3 border-t border-border/60 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-semibold">Sequence Reset Frequency</Label>
+                  <Select
+                    value={config.ulrResetFrequency || "never"}
+                    onValueChange={(v: any) => update("ulrResetFrequency", v)}
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="never">Continuous (Never Reset)</SelectItem>
+                      <SelectItem value="monthly">Monthly Reset (month is added to the number)</SelectItem>
+                      <SelectItem value="yearly">Yearly Reset (Once a Year, Jan 1)</SelectItem>
+                      <SelectItem value="financial_year">Financial Year (Apr 1 - Mar 31, shown as 2026-27)</SelectItem>
+                      <SelectItem value="custom">Custom Interval (start month is added to the number)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                {config.ulrResetFrequency === "custom" && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <Label className="text-xs font-semibold">Custom Interval (Months)</Label>
+                      <span className="text-[10px] text-muted-foreground font-mono">
+                        {(config.ulrCustomResetMonths ?? 1) >= 12
+                          ? `${Math.floor((config.ulrCustomResetMonths ?? 1) / 12)}y ${(config.ulrCustomResetMonths ?? 1) % 12}m`
+                          : `${config.ulrCustomResetMonths ?? 1} mo`}
+                      </span>
+                    </div>
+                    <Input
+                      type="number"
+                      min={1}
+                      max={120}
+                      value={config.ulrCustomResetMonths ?? 1}
+                      onChange={(e) => update("ulrCustomResetMonths", Math.min(120, Math.max(1, parseInt(e.target.value) || 1)))}
+                      placeholder="e.g. 3 for quarterly"
+                    />
+                    <div className="flex items-center gap-1 flex-wrap pt-0.5">
+                      {[
+                        { label: "1M", val: 1 },
+                        { label: "2M", val: 2 },
+                        { label: "3M (Q)", val: 3 },
+                        { label: "6M (Half)", val: 6 },
+                        { label: "12M (1Y)", val: 12 },
+                        { label: "24M (2Y)", val: 24 },
+                        { label: "36M (3Y)", val: 36 },
+                      ].map((chip) => (
+                        <button
+                          key={chip.val}
+                          type="button"
+                          onClick={() => update("ulrCustomResetMonths", chip.val)}
+                          className={`text-[10px] px-1.5 py-0.5 rounded border transition-colors ${
+                            config.ulrCustomResetMonths === chip.val
+                              ? "bg-primary text-primary-foreground border-primary font-semibold"
+                              : "bg-muted/50 hover:bg-muted text-muted-foreground border-border"
+                          }`}
+                        >
+                          {chip.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-semibold">Start Sequence Base</Label>
+                  <Input
+                    type="number"
+                    min={0}
+                    value={config.ulrStartSeq ?? 0}
+                    onChange={(e) => update("ulrStartSeq", Math.max(0, parseInt(e.target.value) || 0))}
+                    placeholder="0 (starts from 1)"
+                  />
+                  <p className="text-[10px] text-muted-foreground">0 issues 0001 upon reset</p>
+                </div>
+
+                <LastUsedNumber kind="ulr" value={counters?.ulrLastNumber} onChanged={setCounters} />
+              </div>
+            </>
+          )}
 
           {/* Preview */}
           <div className="rounded-lg bg-emerald-500/5 border border-emerald-500/20 p-4 space-y-2">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
                 <p className="text-xs text-muted-foreground mb-1">Next ULR Number Preview</p>
-                <p className="text-xl font-mono font-bold text-emerald-600 tracking-wider">{previewUlr()}</p>
+                <p className="text-xl font-mono font-bold text-emerald-600 tracking-wider">{counters?.nextUlrNumber ?? "—"}</p>
+                {previewNote && <p className="text-[11px] text-amber-600 mt-0.5">{previewNote}</p>}
               </div>
               <div className="sm:text-right">
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-600 border border-emerald-500/20">
@@ -662,7 +690,7 @@ export default function CertificateConfig() {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between pt-2 border-t border-emerald-500/10 text-[11px] text-muted-foreground gap-1">
               <span>{ulrPeriodInfo.desc}</span>
               <span className="font-mono font-semibold text-foreground">
-                Current sequence: {config.ulrNextSeq || 0} issued
+                Last used number: {counters?.ulrLastNumber ?? "—"}
               </span>
             </div>
           </div>

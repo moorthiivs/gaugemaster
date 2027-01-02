@@ -31,6 +31,8 @@ export const COMPANY_TABLES: ExportTable[] = [
   companyTable('instruments'),
   childOf('calibration_history', 'instrument_id', 'instruments'),
   companyTable('calibrations'),
+  companyTable('number_sequences'),
+  companyTable('issued_numbers'),
   childOf('calibration_audit_logs', 'calibration_id', 'calibrations'),
   childOf('calibration_drafts', 'user_id', 'users'),
   companyTable('calibration_procedures'),

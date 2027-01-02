@@ -188,16 +188,18 @@ export class CreateSettingDto {
         certSeparator: string;
         certYearFormat: string;
         certSeqLength: number;
-        certNextSeq: number;
+        certNextSeq?: number;
         certResetFrequency?: 'never' | 'monthly' | 'yearly' | 'financial_year' | 'custom';
         certCustomResetMonths?: number;
         certStartSeq?: number;
         certLastResetPeriod?: string;
+        /** NABL accreditation certificate number; when set, ULR numbers follow the NABL format */
+        ulrAccreditationNo?: string;
         ulrPrefix: string;
         ulrSeparator: string;
         ulrYearFormat: string;
         ulrSeqLength: number;
-        ulrNextSeq: number;
+        ulrNextSeq?: number;
         ulrResetFrequency?: 'never' | 'monthly' | 'yearly' | 'financial_year' | 'custom';
         ulrCustomResetMonths?: number;
         ulrStartSeq?: number;

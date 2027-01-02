@@ -386,6 +386,17 @@ export class SuperAdminService {
         .execute();
       deleteSummary['roles'] = rolesResult.affected || 0;
 
+      // Certificate and ULR counters
+      for (const table of ['number_sequences', 'issued_numbers']) {
+        const result = await manager
+          .createQueryBuilder()
+          .delete()
+          .from(table)
+          .where('"companyId" = :companyId', { companyId })
+          .execute();
+        deleteSummary[table] = result.affected || 0;
+      }
+
       // 15. Company itself
       await manager
         .createQueryBuilder()

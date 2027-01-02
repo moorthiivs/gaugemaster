@@ -91,4 +91,20 @@ describe('SettingsService & CreateSettingDto', () => {
     );
     expect(saved?.juniorRecipients).toEqual([{ email: 'moorthi832002@gmail.com', location: '' }]);
   });
+
+  describe('certificate and ULR number settings', () => {
+    const save = (certificateConfig: any) => service.create({ companyId: 'c', userId: 'u', certificateConfig } as any);
+    beforeEach(() => mockSettingRepo.findOne.mockResolvedValue({ id: 's', certificateConfig: { certPrefix: 'A', certNextSeq: 827 } } as any));
+
+    it('a settings page that was left open cannot move the counters', async () => {
+      await save({ certPrefix: 'B', certNextSeq: 3, ulrNextSeq: 1, certLastResetPeriod: '2020' });
+      expect(mockSettingRepo.update.mock.calls[0][1].certificateConfig).toEqual({ certPrefix: 'B', certNextSeq: 827 });
+    });
+
+    it('refuses a wrong NABL accreditation number', async () => {
+      await expect(save({ ulrAccreditationNo: 'CC-12' })).rejects.toThrow(/accreditation number/);
+      await save({ ulrAccreditationNo: 'CC-1234' });
+      expect(mockSettingRepo.update.mock.calls[0][1].certificateConfig.ulrAccreditationNo).toBe('CC-1234');
+    });
+  });
 });

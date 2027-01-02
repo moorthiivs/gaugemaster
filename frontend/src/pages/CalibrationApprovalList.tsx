@@ -10,8 +10,6 @@ import {
   getApprovalStats,
   ApprovalStats,
   deleteCalibration,
-  getResequencePreview,
-  ResequencePreviewData,
   revertCalibrationStage,
 } from "@/lib/calibrationActions";
 import { Button } from "@/components/ui/button";
@@ -124,9 +122,6 @@ export default function CalibrationApprovalList() {
   const [calibrationToDelete, setCalibrationToDelete] = useState<any | null>(null);
   const [deleteReason, setDeleteReason] = useState("");
   const [deleting, setDeleting] = useState(false);
-  const [resequenceChoice, setResequenceChoice] = useState<"resequence" | "keep">("resequence");
-  const [resequencePreview, setResequencePreview] = useState<ResequencePreviewData | null>(null);
-  const [loadingDeletePreview, setLoadingDeletePreview] = useState(false);
 
   // Revert stage modal state for rejected records
   const [revertModalOpen, setRevertModalOpen] = useState(false);
@@ -338,23 +333,10 @@ export default function CalibrationApprovalList() {
     }
   };
 
-  // Open Delete Modal with sequence preview
-  const handleOpenDeleteModal = async (cal: any) => {
+  const handleOpenDeleteModal = (cal: any) => {
     setCalibrationToDelete(cal);
-    setResequenceChoice("resequence");
-    setResequencePreview(null);
     setDeleteReason("");
     setDeleteModalOpen(true);
-    setLoadingDeletePreview(true);
-    try {
-      const data = await getResequencePreview(cal.id);
-      setResequencePreview(data);
-    } catch (err) {
-      console.warn("Could not fetch resequence preview:", err);
-      setResequencePreview(null);
-    } finally {
-      setLoadingDeletePreview(false);
-    }
   };
 
   // Confirm soft-delete & instrument rollback with mandatory note
@@ -370,22 +352,16 @@ export default function CalibrationApprovalList() {
     }
     setDeleting(true);
     try {
-      const shouldResequence = (resequencePreview?.canResequence ?? false) && resequenceChoice === "resequence";
-      await deleteCalibration(calibrationToDelete.id, shouldResequence, deleteReason.trim());
-      const affectedCount = resequencePreview?.affectedCalibrations?.length || 0;
+      await deleteCalibration(calibrationToDelete.id, deleteReason.trim());
       toast({
         title: "Calibration Deleted & Rolled Back",
-        description:
-          shouldResequence && affectedCount > 0
-            ? `Calibration ${calibrationToDelete.certificate_number || ""} moved to Trash & ${affectedCount} certificates renumbered. Instrument restored to previous stage.`
-            : `Calibration ${calibrationToDelete.certificate_number || ""} moved to Trash. Instrument restored to previous stage.`,
+        description: `Calibration ${calibrationToDelete.certificate_number || ""} moved to Trash. Instrument restored to previous stage.`,
         variant: "success",
       });
       setDeleteModalOpen(false);
       if (reviewDialogOpen) setReviewDialogOpen(false);
       setCalibrationToDelete(null);
       setDeleteReason("");
-      setResequencePreview(null);
       fetchCalibrations();
       fetchStats();
     } catch (err: any) {
@@ -1772,55 +1748,9 @@ export default function CalibrationApprovalList() {
               </p>
             </div>
 
-            {/* Resequence Notice if sequence affects others */}
-            {loadingDeletePreview ? (
-              <div className="flex items-center gap-2 text-xs text-muted-foreground py-2">
-                <Loader2 className="w-4 h-4 animate-spin text-primary" />
-                <span>Checking certificate sequence impact...</span>
-              </div>
-            ) : resequencePreview && resequencePreview.canResequence && resequencePreview.affectedCalibrations.length > 0 ? (
-              <div className="p-3 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/20 text-xs space-y-2">
-                {resequencePreview.isIssuedOrApproved && (
-                  <p className="p-1.5 rounded bg-amber-500/20 text-[10px] text-amber-900 dark:text-amber-200 font-semibold">
-                    Super Admin Notice: Approved record resequencing enabled.
-                  </p>
-                )}
-                <p className="font-semibold text-amber-900 dark:text-amber-200">
-                  Subsequent Certificate Renumbering Available
-                </p>
-                <p className="text-[11px] text-muted-foreground">
-                  Deleting this certificate leaves a sequence gap affecting{" "}
-                  <strong>{resequencePreview.affectedCalibrations.length}</strong> subsequent certificate(s).
-                </p>
-                <div className="flex flex-col gap-1.5 pt-1">
-                  <label className="flex items-center gap-2 cursor-pointer text-xs">
-                    <input
-                      type="radio"
-                      name="cal-app-reseq"
-                      checked={resequenceChoice === "resequence"}
-                      onChange={() => setResequenceChoice("resequence")}
-                    />
-                    <span>Resequence subsequent certificates (shift down by 1)</span>
-                  </label>
-                  <label className="flex items-center gap-2 cursor-pointer text-xs">
-                    <input
-                      type="radio"
-                      name="cal-app-reseq"
-                      checked={resequenceChoice === "keep"}
-                      onChange={() => setResequenceChoice("keep")}
-                    />
-                    <span>Keep existing certificate numbers</span>
-                  </label>
-                </div>
-              </div>
-            ) : resequencePreview?.isIssuedOrApproved ? (
-              <div className="p-3 rounded-lg bg-blue-500/10 border border-blue-500/20 text-xs text-blue-900 dark:text-blue-300 space-y-1">
-                <p className="font-semibold">ISO/IEC 17025 Compliance Protection</p>
-                <p className="text-[11px] text-muted-foreground">
-                  This calibration is officially Approved/Issued. Certificate numbers cannot be renumbered to protect audit compliance. It will be safely voided and moved to Recovery Center.
-                </p>
-              </div>
-            ) : null}
+            <div className="p-2.5 rounded-lg bg-primary/5 border border-primary/20 text-xs text-muted-foreground">
+              The number <strong className="font-mono text-foreground">{calibrationToDelete?.certificate_number}</strong> stays reserved for this record and is not used again. The numbers of other certificates do not change.
+            </div>
 
             {/* Mandatory Reason Note */}
             <div className="space-y-1.5">

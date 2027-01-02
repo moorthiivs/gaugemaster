@@ -50,13 +50,16 @@ describe('Bug 4: company and user always come from the login', () => {
 
   it('calibration create, statistics and next numbers', async () => {
     const { service, calls } = spyService();
-    const c = new CalibrationController(service, service);
+    const numbering = spyService();
+    const c = new CalibrationController(service, service, numbering.service);
     await c.create({ companyId: B, created_by: 'victim' } as any, req);
     expect(calls.create[0]).toMatchObject({ companyId: A, created_by: 'me' });
     await c.getStats('victim', req);
     expect(calls.getStats).toEqual(['me']);
     await c.getNextNumbers('victim', B, req);
-    expect(calls.getNextNumbers).toEqual(['me', A]);
+    expect(numbering.calls.preview).toEqual([{ userId: 'me', companyId: A }]);
+    await c.setNumberCounter({ kind: 'cert', lastNumber: 5, companyId: B } as any, req);
+    expect(numbering.calls.setLastNumber).toEqual(['cert', 5, { userId: 'me', companyId: A }]);
   });
 
   it('templates: create, export, import', async () => {
