@@ -89,6 +89,7 @@ describe('CalibrationService', () => {
       companyId: 'comp-1',
       verdict: 'PASS',
       approval_status: 'Calibration Completed',
+      calibration_points: [{ nominal: 10, tolerance: 0.02, ascending_reading: 10 }],
     };
 
     it('rejects a new calibration while another one is still pending review/approval', async () => {
@@ -155,6 +156,7 @@ describe('CalibrationService', () => {
       companyId: 'comp-1',
       verdict: 'PASS',
       approval_status: 'Calibration Completed',
+      calibration_points: [{ nominal: 10, tolerance: 0.02, ascending_reading: 10 }],
     };
 
     it('reports "not_due" when the due date is beyond the reminder window', async () => {
@@ -234,6 +236,7 @@ describe('CalibrationService', () => {
       companyId: 'comp-1',
       verdict: 'PASS',
       approval_status: 'Approved',
+      calibration_points: [{ nominal: 10, tolerance: 0.02, ascending_reading: 10 }],
     };
 
     const result = await service.create(dto);
@@ -456,6 +459,95 @@ describe('CalibrationService', () => {
       await expect(
         service.revertStage('non-existent', 'Note text', 'Pending Review'),
       ).rejects.toThrow();
+    });
+  });
+
+  describe('Bugs 6 and 7: the saved verdict comes from the readings', () => {
+    const base: any = { instrument_id: 'inst-1', calibration_date: '2026-10-01', created_by: 'user-1', companyId: 'comp-1' };
+    const measured = (reading?: number) => [{ nominal: 10, tolerance: 0.02, ascending_reading: reading, status: 'PASS' }];
+
+    it('does not save a calibration without readings, even as an override', async () => {
+      await expect(service.create({ ...base, verdict: 'PASS' })).rejects.toThrow(/reading/i);
+      await expect(
+        service.create({ ...base, verdict: 'PASS', is_verdict_overridden: true, calibration_points: measured() }),
+      ).rejects.toThrow(/reading/i);
+      expect(mockManager.save).not.toHaveBeenCalled();
+      expect(service.generateCertificateNumber).not.toHaveBeenCalled();
+    });
+
+    it('ignores the verdict sent by the browser', async () => {
+      const r = await service.create({ ...base, verdict: 'PASS', calculated_verdict: 'PASS', calibration_points: measured(12) });
+      expect([r.verdict, r.calculated_verdict]).toEqual(['FAIL', 'FAIL']);
+    });
+
+    it('calculates again when readings are edited, and ignores a verdict sent on its own', async () => {
+      const stored = () => ({ id: 'c1', approval_status: 'Calibration Completed', verdict: 'PASS', calculated_verdict: 'PASS', calibration_points: measured(10) });
+      mockCalibrationRepo.save.mockImplementation((rec: any) => Promise.resolve({ ...rec }));
+      jest.spyOn(service, 'findOne').mockImplementation(async () => stored() as any);
+
+      expect((await service.update('c1', { verdict: 'PASS', calibration_points: measured(12) } as any)).verdict).toBe('FAIL');
+      expect((await service.update('c1', { verdict: 'FAIL', calculated_verdict: 'FAIL' } as any)).verdict).toBe('PASS');
+      await expect(service.update('c1', { calibration_points: measured() } as any)).rejects.toThrow(/reading/i);
+      expect((await service.update('c1', { remarks: 'typo' } as any)).verdict).toBe('PASS');
+    });
+  });
+
+  describe('Bug 8: approval cannot be bypassed', () => {
+    const at = (approval_status: any) => {
+      jest.spyOn(service, 'findOne').mockResolvedValue({ id: 'c1', approval_status } as any);
+      mockCalibrationRepo.save.mockClear();
+      mockCalibrationRepo.save.mockImplementation((rec: any) => Promise.resolve({ ...rec }));
+    };
+    const who = { id: 'u1', name: 'Approver' };
+
+    it('a new calibration always starts at the first stage', async () => {
+      const r: any = await service.create({
+        instrument_id: 'inst-1', calibration_date: '2026-10-01', created_by: 'user-1', companyId: 'comp-1',
+        calibration_points: [{ nominal: 10, tolerance: 0.02, ascending_reading: 10 }],
+        approval_status: 'Approved', approved_by: 'Boss', approved_by_id: 'u9', approved_by_signature: 'data:image/png;base64,x',
+      } as any);
+      expect(r.approval_status).toBe('Calibration Completed');
+      expect(r.certificate_generated).toBe(false);
+      expect([r.approved_by, r.approved_by_id, r.approved_by_signature]).toEqual([undefined, undefined, undefined]);
+    });
+
+    it.each([
+      ['approve', 'Calibration Completed'],
+      ['approve', 'Pending Review'],
+      ['approve', 'Rejected'],
+      ['approve', 'Approved'],
+      ['approve', null],
+      ['review', 'Rejected'],
+      ['review', 'Approved'],
+      ['review', 'Reviewed'],
+      ['reject', 'Approved'],
+      ['reject', 'Rejected'],
+      ['revertStage', 'Approved'],
+    ])('%s is refused when the calibration is at "%s"', async (action, stage) => {
+      at(stage);
+      const call = {
+        approve: () => service.approve('c1', who),
+        review: () => service.review('c1', who),
+        reject: () => service.reject('c1', who, 'reason'),
+        revertStage: () => service.revertStage('c1', 'note', 'Pending Review', who),
+      }[action]!;
+      await expect(call()).rejects.toThrow(ConflictException);
+      expect(mockCalibrationRepo.save).not.toHaveBeenCalled();
+    });
+
+    it.each(['Approved', 'Reviewed', 'Pending Approval', 'Banana'])('a record cannot be moved to "%s" with "return stage"', async (stage) => {
+      at('Rejected');
+      await expect(service.revertStage('c1', 'note', stage, who)).rejects.toThrow(/stage/i);
+      expect(mockCalibrationRepo.save).not.toHaveBeenCalled();
+    });
+
+    it('the normal route still works: review, then approve', async () => {
+      at('Calibration Completed');
+      expect((await service.review('c1', who)).approval_status).toBe('Reviewed');
+      at('Reviewed');
+      expect((await service.approve('c1', who)).approval_status).toBe('Approved');
+      at('Reviewed');
+      expect((await service.reject('c1', who, 'reason')).approval_status).toBe('Rejected');
     });
   });
 });

@@ -5,12 +5,13 @@ jest.mock('fs', () => ({
 }));
 
 import { Test, TestingModule } from '@nestjs/testing';
-import { ForbiddenException } from '@nestjs/common';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import PdfPrinter from 'pdfmake';
 import { CertificateService } from './certificate.service';
 import { CalibrationController } from './calibration.controller';
 import { CalibrationService } from './calibration.service';
+import { Calibration } from './calibration.entity';
+import { TENANT_RECORD_KEY } from '../common/tenant.decorators';
 import { SettingsService } from '../settings/settings.service';
 import { ReportTemplatesService } from '../report-templates/report-templates.service';
 import { User } from '../users/user.entity';
@@ -156,14 +157,9 @@ describe('CertificateService & CalibrationController (Company Certificate Config
     );
     expect(res.end).toHaveBeenCalled();
 
-    await expect(
-      controller.downloadCertificate(
-        'cal-old-002',
-        undefined,
-        res,
-        { user: { id: 'other-user', companyId: 'comp-other', isSuperAdmin: false } },
-      ),
-    ).rejects.toThrow(ForbiddenException);
+    // Other companies are stopped by the TenantInterceptor, which reads this rule from the route
+    const rules = Reflect.getMetadata(TENANT_RECORD_KEY, CalibrationController.prototype.downloadCertificate);
+    expect(rules).toContainEqual({ entity: Calibration, in: 'params', key: 'id' });
   });
 
   it('always displays Reviewed By and Approved By instead of Quality Head / Technical Director / Reviewer / Approver designations', async () => {

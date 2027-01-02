@@ -15,7 +15,7 @@ import { Instrument } from '../instruments/instrument.entity';
  */
 import { User } from 'src/users/user.entity';
 import { CalibrationTemplate } from '../calibration-templates/entities/calibration-template.entity';
-import { recalculateCalibrationLayoutBlocks } from './utils/formula-engine.util';
+import { judgeMeasurements } from './utils/verdict.util';
 
 @Injectable()
 export class CalibrationService implements OnModuleInit {
@@ -815,7 +815,8 @@ export class CalibrationService implements OnModuleInit {
     };
     await this.assertNoDuplicateCalibration(this.calibrationRepository.manager, dto.instrument_id, dto.calibration_date, guardOptions);
 
-    const approval_status = dto.approval_status || 'Calibration Completed';
+    // The verdict comes from the readings, never from the request. Refuses a calibration without readings.
+    const judged = judgeMeasurements(dto);
 
     let computedNextCalDate = dto.next_calibration_date
       ? new Date(dto.next_calibration_date)
@@ -889,38 +890,6 @@ export class CalibrationService implements OnModuleInit {
         } catch (e) {}
       }
 
-      let resolvedApprovedSig = approval_status === 'Approved' ? dto.approved_by_signature : null;
-      if (
-        approval_status === 'Approved' &&
-        (!resolvedApprovedSig || !resolvedApprovedSig.startsWith('data:image')) &&
-        (dto.approved_by || (dto as any).approved_by_id)
-      ) {
-        try {
-          const u = await this.userRepository.findOne({
-            where: [
-              ...((dto as any).approved_by_id ? [{ id: (dto as any).approved_by_id }] : []),
-              ...(dto.approved_by ? [{ name: dto.approved_by }] : []),
-            ],
-          });
-          if (u?.signature && u.signature.startsWith('data:image')) {
-            resolvedApprovedSig = u.signature;
-          }
-        } catch (e) {}
-      }
-
-      // Authoritative Server-side Formula Recalculation & Verdict Gate (Phase 7)
-      let calculatedVerdict = dto.calculated_verdict;
-      let effectiveLayoutBlocks = dto.layout_blocks;
-      if (dto.layout_blocks && Array.isArray(dto.layout_blocks)) {
-        try {
-          const recalcResult = recalculateCalibrationLayoutBlocks(dto.layout_blocks);
-          effectiveLayoutBlocks = recalcResult.layoutBlocks;
-          calculatedVerdict = recalcResult.overallVerdict;
-        } catch (e) {
-          this.logger.warn(`Could not recalculate layout blocks on create: ${e}`);
-        }
-      }
-
       // Check for explicit manual verdict override (Phase 6)
       const isOverridden =
         dto.is_verdict_overridden === true ||
@@ -930,27 +899,28 @@ export class CalibrationService implements OnModuleInit {
         dto.verdict_override_reason ||
         dto.standard_columns_config?.verdict_override_reason ||
         undefined;
-      const finalVerdict = isOverridden
-        ? (dto.verdict || 'PASS')
-        : (calculatedVerdict || dto.verdict || 'PASS');
+      const finalVerdict = isOverridden ? (dto.verdict || judged.verdict) : judged.verdict;
 
       const calibration = manager.create(Calibration, {
         ...dto,
-        layout_blocks: effectiveLayoutBlocks,
+        layout_blocks: judged.layout_blocks,
+        calibration_points: judged.calibration_points,
         verdict: finalVerdict,
-        calculated_verdict: calculatedVerdict,
+        calculated_verdict: judged.verdict,
         is_verdict_overridden: isOverridden,
         verdict_override_reason: overrideReason,
         template_version_id: dto.template_version_id,
         certificate_number,
         ulr_number,
-        approval_status,
+        // Every calibration starts here. Only review() and approve() can move it forward.
+        approval_status: 'Calibration Completed',
         calibrated_by_signature: resolvedCalibratedSig || dto.calibrated_by_signature,
         reviewed_by_signature: resolvedReviewedSig || dto.reviewed_by_signature,
-        approved_by: approval_status === 'Approved' ? dto.approved_by : undefined,
-        approved_by_designation: approval_status === 'Approved' ? dto.approved_by_designation : undefined,
-        approved_by_signature: approval_status === 'Approved' ? (resolvedApprovedSig || dto.approved_by_signature) : undefined,
-        certificate_generated: approval_status === 'Approved',
+        approved_by: undefined,
+        approved_by_id: undefined,
+        approved_by_designation: undefined,
+        approved_by_signature: undefined,
+        certificate_generated: false,
         calibration_date: new Date(dto.calibration_date),
         certificate_issue_date: dto.certificate_issue_date
           ? new Date(dto.certificate_issue_date)
@@ -1008,69 +978,55 @@ export class CalibrationService implements OnModuleInit {
             updatedCp.receipt_condition = dto.receipt_condition;
           }
 
-          if (approval_status === 'Approved') {
-            const cleanCp = { ...updatedCp };
-            delete cleanCp.calibration_sub_status;
+          // Calibration completed (Step 1) awaiting review/approval:
+          // 1. Mark instrument as 'Under Calibration' with sub-status 'Review Pending'
+          updatedCp.calibration_sub_status = 'Review Pending';
 
-            await this.instrumentsService.update(dto.instrument_id, {
-              last_calibration_date: savedCalibration.calibration_date as any,
-              due_date: (savedCalibration.next_calibration_date || computedNextCalDate) as any,
-              status: savedCalibration.verdict === 'FAIL' ? 'REJECTED' : 'OK',
-              calibration_source: 'In-House',
-              cert_no: savedCalibration.certificate_number,
-              custom_parameters: cleanCp,
-            } as any);
-          } else {
-            // Calibration completed (Step 1) awaiting review/approval:
-            // 1. Mark instrument as 'Under Calibration' with sub-status 'Review Pending'
-            updatedCp.calibration_sub_status = 'Review Pending';
+          // 2. Validate calibration date vs existing last_calibration_date:
+          // If existing last_calibration_date is same calendar day (or newer), skip date update;
+          // Otherwise update to latest calibration date and compute new due date based on frequency.
+          const existingLastCal = inst.last_calibration_date ? new Date(inst.last_calibration_date) : null;
+          const newCalDate = savedCalibration.calibration_date ? new Date(savedCalibration.calibration_date) : null;
 
-            // 2. Validate calibration date vs existing last_calibration_date:
-            // If existing last_calibration_date is same calendar day (or newer), skip date update;
-            // Otherwise update to latest calibration date and compute new due date based on frequency.
-            const existingLastCal = inst.last_calibration_date ? new Date(inst.last_calibration_date) : null;
-            const newCalDate = savedCalibration.calibration_date ? new Date(savedCalibration.calibration_date) : null;
+          const isSameCalendarDay = (d1: Date | null, d2: Date | null) => {
+            if (!d1 || !d2) return false;
+            return (
+              d1.getUTCFullYear() === d2.getUTCFullYear() &&
+              d1.getUTCMonth() === d2.getUTCMonth() &&
+              d1.getUTCDate() === d2.getUTCDate()
+            );
+          };
 
-            const isSameCalendarDay = (d1: Date | null, d2: Date | null) => {
-              if (!d1 || !d2) return false;
-              return (
-                d1.getUTCFullYear() === d2.getUTCFullYear() &&
-                d1.getUTCMonth() === d2.getUTCMonth() &&
-                d1.getUTCDate() === d2.getUTCDate()
-              );
-            };
-
-            let shouldUpdateDates = true;
-            if (existingLastCal && newCalDate) {
-              if (isSameCalendarDay(existingLastCal, newCalDate)) {
-                shouldUpdateDates = false; // same date -> skip
-              } else if (newCalDate < existingLastCal) {
-                shouldUpdateDates = false; // older date -> skip
-              }
+          let shouldUpdateDates = true;
+          if (existingLastCal && newCalDate) {
+            if (isSameCalendarDay(existingLastCal, newCalDate)) {
+              shouldUpdateDates = false; // same date -> skip
+            } else if (newCalDate < existingLastCal) {
+              shouldUpdateDates = false; // older date -> skip
             }
-
-            const instUpdatePayload: Record<string, any> = {
-              status: 'Under Calibration',
-              calibration_source: 'In-House',
-              custom_parameters: updatedCp,
-            };
-
-            if (shouldUpdateDates && newCalDate) {
-              let finalDueDate = savedCalibration.next_calibration_date || computedNextCalDate;
-              if (!finalDueDate && inst.frequency) {
-                finalDueDate = this.instrumentsService.calculateDueDateFromFrequency(
-                  newCalDate,
-                  inst.frequency,
-                );
-              }
-              instUpdatePayload.last_calibration_date = newCalDate;
-              if (finalDueDate) {
-                instUpdatePayload.due_date = finalDueDate;
-              }
-            }
-
-            await this.instrumentsService.update(dto.instrument_id, instUpdatePayload as any);
           }
+
+          const instUpdatePayload: Record<string, any> = {
+            status: 'Under Calibration',
+            calibration_source: 'In-House',
+            custom_parameters: updatedCp,
+          };
+
+          if (shouldUpdateDates && newCalDate) {
+            let finalDueDate = savedCalibration.next_calibration_date || computedNextCalDate;
+            if (!finalDueDate && inst.frequency) {
+              finalDueDate = this.instrumentsService.calculateDueDateFromFrequency(
+                newCalDate,
+                inst.frequency,
+              );
+            }
+            instUpdatePayload.last_calibration_date = newCalDate;
+            if (finalDueDate) {
+              instUpdatePayload.due_date = finalDueDate;
+            }
+          }
+
+          await this.instrumentsService.update(dto.instrument_id, instUpdatePayload as any);
         } catch (err) {
           console.warn(`Failed to update instrument ${dto.instrument_id} after calibration`, err);
         }
@@ -1131,6 +1087,17 @@ export class CalibrationService implements OnModuleInit {
     });
   }
 
+  /** Stages a calibration can be in before each action. Anything else is refused. */
+  private static readonly AWAITING_REVIEW = ['Calibration Completed', 'Pending Review'];
+  private static readonly AWAITING_APPROVAL = ['Reviewed', 'Pending Approval'];
+
+  private assertStage(calibration: Calibration, allowed: string[], message: string): void {
+    const stage = calibration.approval_status || 'Calibration Completed';
+    if (!allowed.includes(stage)) {
+      throw new ConflictException(`${message} (this calibration is "${stage}")`);
+    }
+  }
+
   async review(
     id: string,
     reviewer: { id: string; name: string; designation?: string },
@@ -1139,6 +1106,7 @@ export class CalibrationService implements OnModuleInit {
   ): Promise<Calibration> {
     const calibration = await this.findOne(id);
     if (!calibration) throw new NotFoundException('Calibration record not found');
+    this.assertStage(calibration, CalibrationService.AWAITING_REVIEW, 'Only a calibration awaiting review can be reviewed');
 
     const oldStatus = calibration.approval_status;
     calibration.approval_status = 'Reviewed';
@@ -1207,6 +1175,7 @@ export class CalibrationService implements OnModuleInit {
   ): Promise<Calibration> {
     const calibration = await this.findOne(id);
     if (!calibration) throw new NotFoundException('Calibration record not found');
+    this.assertStage(calibration, CalibrationService.AWAITING_APPROVAL, 'A calibration must be reviewed before it can be approved');
 
     const oldStatus = calibration.approval_status;
     calibration.approval_status = 'Approved';
@@ -1287,6 +1256,11 @@ export class CalibrationService implements OnModuleInit {
   ): Promise<Calibration> {
     const calibration = await this.findOne(id);
     if (!calibration) throw new NotFoundException('Calibration record not found');
+    this.assertStage(
+      calibration,
+      [...CalibrationService.AWAITING_REVIEW, ...CalibrationService.AWAITING_APPROVAL],
+      'Only a calibration awaiting review or approval can be rejected',
+    );
 
     const oldStatus = calibration.approval_status;
     calibration.approval_status = 'Rejected';
@@ -1362,9 +1336,14 @@ export class CalibrationService implements OnModuleInit {
   ): Promise<Calibration> {
     const calibration = await this.findOne(id);
     if (!calibration) throw new NotFoundException('Calibration record not found');
+    this.assertStage(calibration, ['Rejected', ...CalibrationService.AWAITING_APPROVAL], 'This calibration cannot be returned to an earlier stage');
 
     const oldStatus = calibration.approval_status;
     const resolvedStage = targetStage || 'Pending Review';
+    // Going back never skips the review
+    if (!CalibrationService.AWAITING_REVIEW.includes(resolvedStage)) {
+      throw new BadRequestException(`"${resolvedStage}" is not an earlier stage. Use "Pending Review".`);
+    }
 
     calibration.approval_status = resolvedStage;
     const oldReason = calibration.rejection_reason;
@@ -1380,10 +1359,7 @@ export class CalibrationService implements OnModuleInit {
         const inst = await this.instrumentsService.findOne(saved.instrument_id);
         if (inst) {
           const cp = { ...((inst as any)?.custom_parameters || {}) };
-          cp.calibration_sub_status =
-            resolvedStage === 'Reviewed' || resolvedStage === 'Pending Approval'
-              ? 'Approve Pending'
-              : 'Review Pending';
+          cp.calibration_sub_status = 'Review Pending';
 
           await this.instrumentsService.update(inst.id, {
             status: 'Under Calibration',
@@ -2020,7 +1996,6 @@ export class CalibrationService implements OnModuleInit {
       'environmental_conditions',
       'calibration_points',
       'uncertainty',
-      'verdict',
       'remarks',
       'calibrated_by',
       'calibrated_by_designation',
@@ -2097,21 +2072,15 @@ export class CalibrationService implements OnModuleInit {
     if (dto.template_id !== undefined) existing.template_id = dto.template_id;
     if (dto.template_name !== undefined) existing.template_name = dto.template_name;
     if (dto.is_canvas_template !== undefined) existing.is_canvas_template = dto.is_canvas_template;
-    if (dto.layout_blocks !== undefined) {
-      if (Array.isArray(dto.layout_blocks)) {
-        try {
-          const recalcResult = recalculateCalibrationLayoutBlocks(dto.layout_blocks);
-          existing.layout_blocks = recalcResult.layoutBlocks;
-          existing.calculated_verdict = recalcResult.overallVerdict;
-        } catch (e) {
-          existing.layout_blocks = dto.layout_blocks;
-        }
-      } else {
-        existing.layout_blocks = dto.layout_blocks;
-      }
-    }
-    if (dto.calculated_verdict !== undefined && dto.layout_blocks === undefined) {
-      existing.calculated_verdict = dto.calculated_verdict;
+    if (dto.layout_blocks !== undefined) existing.layout_blocks = dto.layout_blocks;
+    if (dto.status_rule_type !== undefined) existing.status_rule_type = dto.status_rule_type;
+    if (dto.status_formula !== undefined) existing.status_formula = dto.status_formula;
+    const previousVerdict = existing.verdict;
+    if (dto.layout_blocks !== undefined || dto.calibration_points !== undefined) {
+      const judged = judgeMeasurements(existing);
+      existing.layout_blocks = judged.layout_blocks;
+      existing.calibration_points = judged.calibration_points;
+      existing.calculated_verdict = judged.verdict;
     }
     if (dto.is_verdict_overridden !== undefined) existing.is_verdict_overridden = dto.is_verdict_overridden;
     if (dto.verdict_override_reason !== undefined) existing.verdict_override_reason = dto.verdict_override_reason;
@@ -2154,8 +2123,9 @@ export class CalibrationService implements OnModuleInit {
       }
     } else if (existing.calculated_verdict) {
       existing.verdict = existing.calculated_verdict;
-    } else if (dto.verdict !== undefined) {
-      existing.verdict = dto.verdict;
+    }
+    if (existing.verdict !== previousVerdict) {
+      changesSummary.push({ field: 'verdict', oldValue: previousVerdict, newValue: existing.verdict });
     }
     if (dto.remarks !== undefined) existing.remarks = dto.remarks;
     if (dto.calibrated_by !== undefined) existing.calibrated_by = dto.calibrated_by;
