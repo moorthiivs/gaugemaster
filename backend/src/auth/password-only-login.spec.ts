@@ -2,7 +2,6 @@ import { METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import { MODULE_METADATA } from '@nestjs/common/constants';
 import { AuthController } from './auth.controller';
 import { AuthModule } from './auth.module';
-import { AuthService } from './auth.service';
 
 describe('Sign-in is by email and password only', () => {
   it('has no Google sign-in route', () => {
@@ -20,9 +19,4 @@ describe('Sign-in is by email and password only', () => {
     expect(providers.filter((n: string) => /google/i.test(n))).toEqual([]);
   });
 
-  it('does not offer Google to the login page, even when Google Drive backup is configured', () => {
-    const config = { get: (k: string) => (k === 'GOOGLE_CLIENT_ID' ? 'drive-client' : undefined) };
-    const service = new AuthService({} as any, config as any, {} as any, {} as any, {} as any);
-    expect(Object.keys(service.getAuthConfig()).sort()).toEqual(['passwordEnabled', 'registrationEnabled']);
-  });
 });

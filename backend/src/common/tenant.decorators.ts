@@ -30,5 +30,5 @@ export function TenantRecord(
   };
 }
 
-/** Route that an account may use before it belongs to a company (sign-in, onboarding). */
+/** Route that an account may use without belonging to a company (sign-in, sign-out). */
 export const AllowWithoutCompany = () => SetMetadata(ALLOW_WITHOUT_COMPANY_KEY, true);

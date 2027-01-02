@@ -1,11 +1,11 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { User } from './user.entity';
 import { InjectRepository } from '@nestjs/typeorm';
 import { IsNull, Repository } from 'typeorm';
 import { isUUID } from 'class-validator';
-import { CreateUserDto } from '../dto/create-user.dto';
 import * as bcrypt from 'bcryptjs';
 import { Company } from 'src/company/entities/company.entity';
+import { EMAIL_IN_USE, normalizeEmail, requirePassword, requireValidEmail, rethrowEmailInUse } from '../common/account';
 
 import { Role } from '../roles/role.entity';
 
@@ -51,7 +51,7 @@ export class UsersService {
       .addSelect('user.password')
       .leftJoinAndSelect('user.role', 'role')
       .leftJoinAndSelect('user.company', 'company')
-      .where('user.email = :email', { email })
+      .where('LOWER(user.email) = :email', { email: normalizeEmail(email) })
       .getOne();
 
     if (user && user.companyId && !user.roleId) {
@@ -66,24 +66,6 @@ export class UsersService {
     }
 
     return user;
-  }
-
-  async create(createUserDto: CreateUserDto): Promise<User> {
-    const existingUser = await this.findByEmail(createUserDto.email);
-    if (existingUser) {
-      throw new ConflictException('Email already registered');
-    }
-
-    const hashedPassword = await bcrypt.hash(createUserDto.password, 10);
-
-    const user = this.userRepository.create({
-      name: createUserDto.name,
-      email: createUserDto.email,
-      password: hashedPassword,
-      onboarded: false,
-    });
-
-    return this.userRepository.save(user);
   }
 
   /**
@@ -101,6 +83,17 @@ export class UsersService {
     return role;
   }
 
+  /** Only looks: unlike findByEmail it never touches the account, which may belong to another company. */
+  private async assertEmailIsFree(email: string): Promise<void> {
+    const existing = await this.userRepository
+      .createQueryBuilder('user')
+      .where('LOWER(user.email) = :email', { email })
+      .getOne();
+    if (existing) {
+      throw new ConflictException(EMAIL_IN_USE);
+    }
+  }
+
   async createUser(data: {
     name: string;
     email: string;
@@ -111,29 +104,27 @@ export class UsersService {
     additionalEmails?: string[];
     companyId?: string;
   }): Promise<User> {
-    const existingUser = await this.findByEmail(data.email);
-    if (existingUser) {
-      throw new ConflictException('Email already registered');
-    }
+    const email = requireValidEmail(data.email);
+    const password = requirePassword(data.password);
+    await this.assertEmailIsFree(email);
 
     const targetCompanyId = data.companyId;
     if (!targetCompanyId) {
       throw new BadRequestException('A company is required to create a user');
     }
 
-    const assignedRole = data.roleId
-      ? await this.resolveAssignableRole(data.roleId, targetCompanyId)
-      : undefined;
+    if (!data.roleId) {
+      throw new BadRequestException('Select a role for the user');
+    }
+    const assignedRole = await this.resolveAssignableRole(data.roleId, targetCompanyId);
 
-    const hashedPassword = data.password
-      ? await bcrypt.hash(data.password, 10)
-      : await bcrypt.hash('Password123!', 10);
+    const hashedPassword = await bcrypt.hash(password, 10);
 
     const user = this.userRepository.create({
       name: data.name,
-      email: data.email,
+      email,
       password: hashedPassword,
-      roleId: assignedRole?.id,
+      roleId: assignedRole.id,
       role: assignedRole,
       designation: data.designation,
       signature: data.signature,
@@ -142,7 +133,7 @@ export class UsersService {
       onboarded: true,
     });
 
-    return this.userRepository.save(user);
+    return this.userRepository.save(user).catch(rethrowEmailInUse);
   }
 
   async updateUser(
@@ -160,12 +151,10 @@ export class UsersService {
   ): Promise<User> {
     const user = await this.findOne(id);
 
-    if (data.email && data.email !== user.email) {
-      const existing = await this.findByEmail(data.email);
-      if (existing) {
-        throw new ConflictException('Email already in use');
-      }
-      user.email = data.email;
+    if (data.email && normalizeEmail(data.email) !== normalizeEmail(user.email)) {
+      const email = requireValidEmail(data.email);
+      await this.assertEmailIsFree(email);
+      user.email = email;
     }
 
     if (data.name) user.name = data.name;
@@ -181,10 +170,10 @@ export class UsersService {
     }
 
     if (data.password && data.password.trim() !== '') {
-      user.password = await bcrypt.hash(data.password, 10);
+      user.password = await bcrypt.hash(requirePassword(data.password), 10);
     }
 
-    await this.userRepository.save(user);
+    await this.userRepository.save(user).catch(rethrowEmailInUse);
     return this.findOne(id);
   }
 
@@ -203,29 +192,4 @@ export class UsersService {
     await this.userRepository.remove(user);
   }
 
-  async updateCompany(companyId: string, userId: string) {
-    const user = await this.userRepository.findOne({ where: { id: userId } });
-    if (!user) {
-      throw new UnauthorizedException('Invalid credentials');
-    }
-
-    if (user.isSuperAdmin) {
-      throw new BadRequestException('Super Admin is a global platform user and cannot be bound to a specific company');
-    }
-
-    const company = await this.companyRepository.findOne({ where: { id: companyId } });
-    if (!company) {
-      throw new NotFoundException('Company not found');
-    }
-
-    user.companyId = companyId;
-    user.onboarded = true;
-
-    await this.userRepository.save(user);
-
-    return {
-      message: 'Company updated successfully for user',
-      user,
-    };
-  }
 }

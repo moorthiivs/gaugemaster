@@ -195,13 +195,6 @@ export class AuditLogInterceptor implements NestInterceptor {
         description: 'User logged out and terminated active session',
       };
     }
-    if (url.includes('/api/auth/register')) {
-      return {
-        action: 'REGISTER',
-        resourceType: 'Authentication',
-        description: `Registered new user account: ${body?.email || body?.name || 'User'}`,
-      };
-    }
 
     // ── Calibrations & Approvals ─────────────────────────────────────────────
     if (url.includes('/api/calibrations') && url.includes('/approve')) {

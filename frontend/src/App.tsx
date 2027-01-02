@@ -15,8 +15,6 @@ import PageLoadingFallback from "./components/PageLoadingFallback";
 // Lazy-loaded routes for code-splitting
 const Landing = lazy(() => import("./pages/Landing"));
 const Login = lazy(() => import("./pages/Login"));
-const Register = lazy(() => import("./pages/Register"));
-const OnboardingWizard = lazy(() => import("./components/OnboardingWizard"));
 const Index = lazy(() => import("./pages/Index"));
 const Instruments = lazy(() => import("./pages/Instruments"));
 const InstrumentForm = lazy(() => import("./pages/InstrumentForm"));
@@ -53,7 +51,7 @@ const App = () => (
               <Sonner />
               <Suspense fallback={<PageLoadingFallback />}>
                 <Routes>
-                  {/* Public pages (Guest-only for login and register) */}
+                  {/* Public pages (Guest-only for login) */}
                   <Route path="/" element={<Landing />} />
                   <Route
                     path="/login"
@@ -63,25 +61,6 @@ const App = () => (
                       </PublicRoute>
                     }
                   />
-                  <Route
-                    path="/register"
-                    element={
-                      <PublicRoute>
-                        <Register />
-                      </PublicRoute>
-                    }
-                  />
-
-                  {/* Onboarding */}
-                  <Route
-                    path="/onboarding"
-                    element={
-                      <ProtectedRoute>
-                        <OnboardingWizard />
-                      </ProtectedRoute>
-                    }
-                  />
-
                   {/* Protected app */}
                   <Route
                     element={

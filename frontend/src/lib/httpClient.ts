@@ -70,12 +70,10 @@ export const handleSessionExpired = () => {
     const normalizedBase = baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl;
     const loginPath = `${normalizedBase}/login`;
     const rootPath = normalizedBase || "/";
-    const registerPath = `${normalizedBase}/register`;
 
     if (
       currentPath !== loginPath &&
       currentPath !== rootPath &&
-      currentPath !== registerPath &&
       currentPath !== `${rootPath}/`
     ) {
       window.location.replace(`${loginPath}?session_expired=true&redirect=${encodeURIComponent(currentPath)}`);
@@ -106,11 +104,10 @@ httpClient.interceptors.response.use(
       return Promise.reject(error);
     }
 
-    // Do not attempt refresh on auth endpoints (login, register, refresh) to prevent infinite loops
+    // Do not attempt refresh on auth endpoints (login, refresh) to prevent infinite loops
     const requestUrl = originalRequest.url || "";
     if (
       requestUrl.includes("/auth/login") ||
-      requestUrl.includes("/auth/register") ||
       requestUrl.includes("/auth/refresh")
     ) {
       return Promise.reject(error);

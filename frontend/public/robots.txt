@@ -4,7 +4,6 @@
 User-agent: *
 Allow: /
 Allow: /login
-Allow: /register
 Allow: /og-image.png
 Allow: /favicon.ico
 
@@ -20,7 +19,6 @@ Disallow: /users
 Disallow: /profile
 Disallow: /settings
 Disallow: /settings/*
-Disallow: /onboarding
 Disallow: /super-admin
 Disallow: /super-admin/*
 Disallow: /api/

@@ -12,12 +12,14 @@ import { CalibrationDraft } from '../calibration/calibration-draft.entity';
 import { CalibrationTemplate } from '../calibration-templates/entities/calibration-template.entity';
 import { TemplateAuditLog } from '../calibration-templates/entities/template-audit-log.entity';
 import { Role } from '../roles/role.entity';
+import { RolesModule } from '../roles/roles.module';
 import { Setting } from '../settings/entities/setting.entity';
 import { Notification } from '../notifications/notification.entity';
 import { ReminderFrequncy } from '../reminder/reminder.entity';
 
 @Module({
   imports: [
+    RolesModule,
     TypeOrmModule.forFeature([
       Company,
       User,

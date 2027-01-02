@@ -14,7 +14,7 @@ import { assertSameCompany } from './tenant';
 
 /**
  * Keeps every logged-in request inside the caller's own company:
- * 1. an account without a company can only sign in and finish onboarding,
+ * 1. an account without a company can only use the sign-in routes,
  * 2. a request that names another company is refused,
  * 3. records declared with @TenantRecord must belong to the caller's company.
  * Super admins are not restricted. Runs after the guards, so `request.user` is set.

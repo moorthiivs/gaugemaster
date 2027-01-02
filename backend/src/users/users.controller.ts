@@ -12,9 +12,8 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
-import { ApiBody, ApiTags } from '@nestjs/swagger';
+import { ApiTags } from '@nestjs/swagger';
 import { UsersService } from './users.service';
-import { CreateUserDto } from '../dto/create-user.dto';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { RequirePermission } from '../auth/require-permission.decorator';
 import { assertSameCompany, resolveCompanyScope } from '../common/tenant';
@@ -37,19 +36,6 @@ export class UsersController {
     const user = await this.usersService.findOne(id);
     assertSameCompany(req.user, user.companyId, 'Access denied to user outside your company');
     return user;
-  }
-
-  @Post('register')
-  @RequirePermission('users', 'create')
-  @ApiBody({ type: CreateUserDto })
-  register(@Body() createUserDto: CreateUserDto, @Req() req: any) {
-    const effectiveCompanyId = resolveCompanyScope(req.user, (createUserDto as any).companyId);
-    return this.usersService.createUser({
-      name: createUserDto.name,
-      email: createUserDto.email,
-      password: createUserDto.password,
-      companyId: effectiveCompanyId,
-    });
   }
 
   @Post()

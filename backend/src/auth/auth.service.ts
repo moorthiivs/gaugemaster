@@ -5,10 +5,9 @@ import { ConfigService } from '@nestjs/config';
 import { UsersService } from '../users/users.service';
 import { LoginDto } from '../dto/login.dto';
 import * as bcrypt from 'bcryptjs';
-import { CreateUserDto } from 'src/dto/create-user.dto';
 import { InjectRepository } from '@nestjs/typeorm';
 import { IsNull, Repository } from 'typeorm';
-import { Company } from '../company/entities/company.entity';
+import { User } from '../users/user.entity';
 import { Role } from '../roles/role.entity';
 
 @Injectable()
@@ -17,21 +16,29 @@ export class AuthService {
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
     private readonly usersService: UsersService,
-    @InjectRepository(Company)
-    private readonly companyRepository: Repository<Company>,
     @InjectRepository(Role)
     private readonly roleRepository: Repository<Role>,
   ) {
   }
 
-  /** Returns which auth features are enabled for this deployment */
-  getAuthConfig() {
-    const regConfig = this.configService.get<string>('ENABLE_REGISTRATION');
-    const registrationEnabled = regConfig !== 'false' && process.env.ENABLE_REGISTRATION !== 'false';
-    return {
-      passwordEnabled: true,
-      registrationEnabled,
-    };
+  /** Only the super admin gives access: an account needs a company whose access is active. */
+  private assertCompanyAccess(user: User) {
+    if (!user.companyId) {
+      throw new ForbiddenException('Your account is not assigned to a company. Contact administrator.');
+    }
+    const company = user.company;
+    if (company?.accessStatus === 'disabled') {
+      throw new ForbiddenException('Your company access has been disabled. Contact administrator.');
+    }
+    if (company?.accessStatus === 'time_limited') {
+      const now = new Date();
+      if (company.accessStartDate && now < company.accessStartDate) {
+        throw new ForbiddenException('Your company access has not started yet. Contact administrator.');
+      }
+      if (company.accessExpiryDate && now > company.accessExpiryDate) {
+        throw new ForbiddenException('Your company access has expired. Contact administrator.');
+      }
+    }
   }
 
   /** Helper to generate Access Token (15m) and Refresh Token (7d) */
@@ -79,27 +86,6 @@ export class AuthService {
     return this.generateTokens(payload);
   }
 
-  async register(createUserDto: CreateUserDto) {
-    const config = this.getAuthConfig();
-    if (!config.registrationEnabled) {
-      throw new ForbiddenException('Public user registration is disabled. Users must be created by an administrator.');
-    }
-    const user = await this.usersService.create(createUserDto);
-    const roleName = user.role?.name || user.roleId || 'Admin';
-    const payload = {
-      sub: user.id,
-      id: user.id,
-      email: user.email,
-      name: user.name,
-      role: roleName,
-      userRole: user.role,
-      onboarded: user.onboarded,
-      companyId: user.companyId,
-      isSuperAdmin: user.isSuperAdmin || false,
-    };
-    return this.generateTokens(payload);
-  }
-
   async login(loginDto: LoginDto) {
     const { email, password } = loginDto;
 
@@ -108,7 +94,7 @@ export class AuthService {
       throw new NotFoundException('User not found');
     }
 
-    const isPasswordValid = await bcrypt.compare(password, user.password);
+    const isPasswordValid = !!user.password && (await bcrypt.compare(password, user.password));
     if (!isPasswordValid) {
       throw new UnauthorizedException('Invalid credentials');
     }
@@ -130,25 +116,8 @@ export class AuthService {
       return this.generateTokens(payload);
     }
 
-    // Regular user — check company access status
-    let targetCompany: Company | null = null;
-    if (user.companyId) {
-      targetCompany = await this.companyRepository.findOne({ where: { id: user.companyId } });
-      if (targetCompany) {
-        if (targetCompany.accessStatus === 'disabled') {
-          throw new ForbiddenException('Your company access has been disabled. Contact administrator.');
-        }
-        if (targetCompany.accessStatus === 'time_limited') {
-          const now = new Date();
-          if (targetCompany.accessStartDate && now < targetCompany.accessStartDate) {
-            throw new ForbiddenException('Your company access has not started yet. Contact administrator.');
-          }
-          if (targetCompany.accessExpiryDate && now > targetCompany.accessExpiryDate) {
-            throw new ForbiddenException('Your company access has expired. Contact administrator.');
-          }
-        }
-      }
-    }
+    this.assertCompanyAccess(user);
+    const targetCompany = user.company;
 
     let userRole: Role | null | undefined = user.role;
     if (user.companyId && (!userRole || !user.roleId)) {
@@ -214,21 +183,7 @@ export class AuthService {
       throw new UnauthorizedException('User not found or account no longer active');
     }
 
-    // Verify company status if not superadmin
-    if (user.companyId && !user.isSuperAdmin && user.company) {
-      if (user.company.accessStatus === 'disabled') {
-        throw new ForbiddenException('Your company access has been disabled. Contact administrator.');
-      }
-      if (user.company.accessStatus === 'time_limited') {
-        const now = new Date();
-        if (user.company.accessStartDate && now < user.company.accessStartDate) {
-          throw new ForbiddenException('Your company access has not started yet. Contact administrator.');
-        }
-        if (user.company.accessExpiryDate && now > user.company.accessExpiryDate) {
-          throw new ForbiddenException('Your company access has expired. Contact administrator.');
-        }
-      }
-    }
+    if (!user.isSuperAdmin) this.assertCompanyAccess(user);
 
     if (user.isSuperAdmin) {
       const newPayload = {
@@ -276,20 +231,7 @@ export class AuthService {
       throw new UnauthorizedException('User not found or account no longer active');
     }
 
-    if (user.companyId && !user.isSuperAdmin && user.company) {
-      if (user.company.accessStatus === 'disabled') {
-        throw new ForbiddenException('Your company access has been disabled. Contact administrator.');
-      }
-      if (user.company.accessStatus === 'time_limited') {
-        const now = new Date();
-        if (user.company.accessStartDate && now < user.company.accessStartDate) {
-          throw new ForbiddenException('Your company access has not started yet. Contact administrator.');
-        }
-        if (user.company.accessExpiryDate && now > user.company.accessExpiryDate) {
-          throw new ForbiddenException('Your company access has expired. Contact administrator.');
-        }
-      }
-    }
+    if (!user.isSuperAdmin) this.assertCompanyAccess(user);
 
     if (user.isSuperAdmin) {
       return {

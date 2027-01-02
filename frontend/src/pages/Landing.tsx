@@ -54,8 +54,11 @@ import dashboardPreview from "@/assets/dashboard-preview.png";
 import heroInstruments from "@/assets/hero-instruments.jpg";
 import abstractBg from "@/assets/abstract-bg.jpg";
 
+// Companies are created by the super admin, so a trial is requested, not self-registered
+const TRIAL_REQUEST_HREF = "mailto:kannan@iviewsense.com?subject=Gaugemaster%20Free%20Trial%20Request";
+
 export default function Index() {
-  const { user, token, loading, isNewCustomer, inspectedCompany } = useAuth();
+  const { user, token, loading, inspectedCompany } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [plantCount, setPlantCount] = useState<number>(1);
   const [demoModalOpen, setDemoModalOpen] = useState(false);
@@ -256,7 +259,8 @@ export default function Index() {
         "Standard Audit Reports & Certificate Exports",
         "Standard Email Support",
       ],
-      buttonText: "Start Free Trial",
+      buttonText: "Request Free Trial",
+      buttonHref: TRIAL_REQUEST_HREF,
     },
     {
       name: "Business Plan",
@@ -277,7 +281,8 @@ export default function Index() {
         "Mobile App for Field Inspectors & QR Scanning",
         "Priority Email & Chat Support",
       ],
-      buttonText: "Start Free Trial",
+      buttonText: "Request Free Trial",
+      buttonHref: TRIAL_REQUEST_HREF,
     },
     {
       name: "Corporate Plan",
@@ -315,9 +320,6 @@ export default function Index() {
   if (!loading && token && user) {
     if (user.isSuperAdmin) {
       return <Navigate to={inspectedCompany ? "/dashboard" : "/super-admin/companies"} replace />;
-    }
-    if (isNewCustomer) {
-      return <Navigate to="/onboarding" replace />;
     }
     return <Navigate to="/dashboard" replace />;
   }
@@ -363,7 +365,7 @@ export default function Index() {
               <Link to="/login">Sign In</Link>
             </Button>
             <Button size="sm" variant="hero" className="rounded-full font-semibold px-5 shadow-sm shadow-primary/20" asChild>
-              <Link to="/login">Get Started</Link>
+              <a href="#contact">Get Started</a>
             </Button>
           </div>
 
@@ -434,7 +436,7 @@ export default function Index() {
                     <Link to="/login" onClick={() => setMobileMenuOpen(false)}>Sign In</Link>
                   </Button>
                   <Button size="sm" variant="hero" className="rounded-full w-full" asChild>
-                    <Link to="/login" onClick={() => setMobileMenuOpen(false)}>Get Started</Link>
+                    <a href="#contact" onClick={() => setMobileMenuOpen(false)}>Get Started</a>
                   </Button>
                 </div>
               </nav>
@@ -483,10 +485,10 @@ export default function Index() {
                   className="rounded-full h-12 sm:h-13 px-8 text-base font-semibold shadow-xl shadow-primary/25 group w-full sm:w-auto"
                   asChild
                 >
-                  <Link to="/login">
-                    Start Free Trial
+                  <a href={TRIAL_REQUEST_HREF}>
+                    Request Free Trial
                     <ArrowRight className="h-4 w-4 ml-2 group-hover:translate-x-1.5 transition-transform" />
-                  </Link>
+                  </a>
                 </Button>
                 <Button
                   size="lg"
@@ -980,7 +982,7 @@ export default function Index() {
               </h2>
 
               <p className="text-sm sm:text-xl text-muted-foreground mb-8 sm:mb-10 max-w-2xl mx-auto leading-relaxed">
-                Join 700+ manufacturing facilities that trust Gaugemaster for zero-downtime asset tracking. Start your 30-day free trial today.
+                Join 700+ manufacturing facilities that trust Gaugemaster for zero-downtime asset tracking. Request your 30-day free trial today.
               </p>
 
               {/* Action Buttons */}
@@ -991,10 +993,10 @@ export default function Index() {
                   className="rounded-full h-12 sm:h-13 px-8 sm:px-9 text-base font-semibold shadow-xl shadow-primary/30 group w-full sm:w-auto"
                   asChild
                 >
-                  <Link to="/login">
-                    Start Free Trial Now
+                  <a href={TRIAL_REQUEST_HREF}>
+                    Request Free Trial
                     <ArrowRight className="h-4 w-4 ml-2 group-hover:translate-x-1.5 transition-transform" />
-                  </Link>
+                  </a>
                 </Button>
                 <Button
                   size="lg"
@@ -1121,7 +1123,7 @@ export default function Index() {
                     Explore real-time GPS asset tracking, automated calibration alerts, and QR code mobile scanning in action.
                   </p>
                   <Button size="sm" variant="hero" className="rounded-full mt-4 sm:mt-5" asChild onClick={() => setDemoModalOpen(false)}>
-                    <Link to="/login">Start Free Trial Now</Link>
+                    <a href={TRIAL_REQUEST_HREF}>Request Free Trial</a>
                   </Button>
                 </div>
               </div>

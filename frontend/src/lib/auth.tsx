@@ -21,7 +21,6 @@ export type User = {
   avatarUrl?: string;
   provider?: string;
   companyId: string;
-  isNewCustomer: boolean;
   isSuperAdmin?: boolean;
   companyAccess?: {
     status: string;
@@ -34,13 +33,10 @@ export type AuthContextType = {
   user: User | null;
   token: string | null;
   loading: boolean;
-  isNewCustomer: boolean;
   inspectedCompany: { id: string; name: string } | null;
   setInspectedCompany: (company: { id: string; name: string } | null) => void;
   signInWithPassword: (email: string, password: string) => Promise<void>;
-  register: (name: string, email: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
-  setIsNewCustomer: (value: boolean) => void;
   setUser: React.Dispatch<React.SetStateAction<User | null>>;
   validateSession: () => Promise<boolean>;
 };
@@ -79,7 +75,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [isNewCustomer, setIsNewCustomer] = useState(false);
   const [inspectedCompany, setInspectedCompanyState] = useState<{ id: string; name: string } | null>(() => {
     try {
       const stored = localStorage.getItem(INSPECTED_COMPANY_KEY);
@@ -126,7 +121,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setToken(null);
     setUser(null);
     setInspectedCompanyState(null);
-    setIsNewCustomer(false);
   }, [token]);
 
   // Validate session against backend /api/auth/me
@@ -163,14 +157,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           userRole: authUser.userRole,
           avatarUrl: authUser.avatarUrl || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(authUser.name)}`,
           provider: "password",
-          isNewCustomer: !authUser.onboarded,
           companyId: effectiveCompanyId,
           isSuperAdmin: authUser.isSuperAdmin || false,
           companyAccess: authUser.companyAccess || null,
           signature: authUser.signature || undefined,
         };
         setUser(userObj);
-        setIsNewCustomer(!authUser.onboarded);
         localStorage.setItem(USER_KEY, JSON.stringify(userObj));
         return true;
       }
@@ -188,7 +180,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const storedToken = getStoredAccessToken();
       const storedRefreshToken = getStoredRefreshToken();
       const storedUser = localStorage.getItem(USER_KEY);
-      const setupCompleted = localStorage.getItem(SETUP_KEY);
 
       if (!storedToken && !storedRefreshToken) {
         if (isMounted) {
@@ -241,7 +232,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                   userRole: authUser.userRole,
                   avatarUrl: authUser.avatarUrl || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(authUser.name)}`,
                   provider: "password",
-                  isNewCustomer: !authUser.onboarded,
                   companyId: authUser.companyId,
                   isSuperAdmin: authUser.isSuperAdmin || false,
                   companyAccess: authUser.companyAccess || null,
@@ -278,12 +268,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
           setToken(activeToken);
           setUser(parsedUser);
-          setIsNewCustomer(parsedUser.isNewCustomer && setupCompleted !== "true");
           validateSession().catch(() => {});
         } else {
           setToken(null);
           setUser(null);
-          setIsNewCustomer(false);
         }
         setLoading(false);
       }
@@ -308,7 +296,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setToken(null);
       setUser(null);
       setInspectedCompanyState(null);
-      setIsNewCustomer(false);
     };
 
     const handleTokenRefreshedEvent = (e: Event) => {
@@ -326,7 +313,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           userRole: u.userRole || prev?.userRole,
           avatarUrl: u.avatarUrl || prev?.avatarUrl || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(u.name || prev?.name || "User")}`,
           provider: prev?.provider || "password",
-          isNewCustomer: u.onboarded !== undefined ? !u.onboarded : (prev?.isNewCustomer ?? false),
           companyId: u.companyId !== undefined ? u.companyId : (prev?.companyId || ""),
           isSuperAdmin: u.isSuperAdmin !== undefined ? u.isSuperAdmin : prev?.isSuperAdmin,
           companyAccess: u.companyAccess !== undefined ? u.companyAccess : prev?.companyAccess,
@@ -380,11 +366,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setStoredRefreshToken(refreshToken);
     }
     localStorage.setItem(USER_KEY, JSON.stringify(userData));
-    localStorage.setItem(SETUP_KEY, userData.isNewCustomer ? "false" : "true");
 
     setToken(accessToken);
     setUser(userData);
-    setIsNewCustomer(userData.isNewCustomer);
   };
 
   const effectiveUser = useMemo(() => {
@@ -403,10 +387,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       user: effectiveUser,
       token,
       loading,
-      isNewCustomer,
       inspectedCompany,
       setInspectedCompany,
-      setIsNewCustomer,
       setUser,
       validateSession,
 
@@ -428,7 +410,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             userRole: authUser.userRole,
             avatarUrl: `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(authUser.name)}`,
             provider: "password",
-            isNewCustomer: !authUser.onboarded,
             companyId: authUser.companyId,
             isSuperAdmin: authUser.isSuperAdmin || false,
             companyAccess: authUser.companyAccess || null,
@@ -445,35 +426,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       },
 
-      register: async (name: string, email: string, password: string) => {
-        try {
-          const response = await axios.post(`${API_URL}/auth/register`, { name, email, password });
-          const { accessToken, refreshToken, user: authUser } = response.data;
-
-          const userObj: User = {
-            id: authUser.sub || authUser.id,
-            name: authUser.name,
-            email: authUser.email,
-            role: authUser.role || "Admin",
-            userRole: authUser.userRole,
-            avatarUrl: `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(authUser.name)}`,
-            provider: "password",
-            isNewCustomer: !authUser.onboarded,
-            companyId: authUser.companyId,
-            isSuperAdmin: authUser.isSuperAdmin || false,
-            companyAccess: authUser.companyAccess || null,
-          };
-
-          await signIn(userObj, accessToken, refreshToken);
-        } catch (error: any) {
-          console.error("Registration failed", error);
-          throw new Error(error?.response?.data?.message || "Registration failed");
-        }
-      },
-
       signOut,
     }),
-    [effectiveUser, token, loading, isNewCustomer, inspectedCompany, signOut, validateSession]
+    [effectiveUser, token, loading, inspectedCompany, signOut, validateSession]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -12,6 +12,8 @@ import { CalibrationDraft } from '../calibration/calibration-draft.entity';
 import { CalibrationTemplate } from '../calibration-templates/entities/calibration-template.entity';
 import { TemplateAuditLog } from '../calibration-templates/entities/template-audit-log.entity';
 import { Role } from '../roles/role.entity';
+import { RolesService } from '../roles/roles.service';
+import { EMAIL_IN_USE, requirePassword, requireValidEmail, rethrowEmailInUse } from '../common/account';
 import { Setting } from '../settings/entities/setting.entity';
 import { Notification } from '../notifications/notification.entity';
 import { ReminderFrequncy } from '../reminder/reminder.entity';
@@ -31,69 +33,78 @@ export class SuperAdminService {
     private readonly calibrationRepository: Repository<Calibration>,
     @InjectRepository(Role)
     private readonly roleRepository: Repository<Role>,
+    private readonly rolesService: RolesService,
   ) {}
 
   async createCompany(dto: CreateCompanyByAdminDto) {
-    const existing = await this.companyRepository.findOne({
-      where: [{ companyName: dto.companyName }, { registeredEmail: dto.registeredEmail }],
-    });
-    if (existing) {
-      throw new ConflictException(
-        existing.companyName.toLowerCase() === dto.companyName.toLowerCase()
-          ? 'A company with this name already exists'
-          : 'A company with this registered email already exists',
-      );
-    }
+    const companyName = dto.companyName.trim();
+    const email = requireValidEmail(dto.registeredEmail);
+    const password = await bcrypt.hash(requirePassword(dto.adminPassword), 10);
 
-    // Check or create admin user for this company
-    let adminUser = await this.userRepository.findOne({ where: { email: dto.registeredEmail } });
-    if (adminUser && adminUser.isSuperAdmin) {
-      throw new BadRequestException('Cannot use a Super Admin email as a company registered email');
-    }
+    // All or nothing: a failure never leaves a company without an admin
+    return this.dataSource
+      .transaction(async (manager) => {
+        const companies = manager.getRepository(Company);
+        const users = manager.getRepository(User);
 
-    if (!adminUser) {
-      const hashedPassword = await bcrypt.hash(dto.adminPassword || 'Admin@123', 10);
-      adminUser = this.userRepository.create({
-        name: dto.adminName || 'Company Admin',
-        email: dto.registeredEmail,
-        password: hashedPassword,
-        onboarded: true,
-        isSuperAdmin: false,
-      });
-      adminUser = await this.userRepository.save(adminUser);
-    }
+        const existing = await companies
+          .createQueryBuilder('company')
+          .where('LOWER(company.companyName) = LOWER(:name)', { name: companyName })
+          .orWhere('LOWER(company.registeredEmail) = :email', { email })
+          .getOne();
+        if (existing) {
+          throw new ConflictException(
+            existing.companyName?.toLowerCase() === companyName.toLowerCase()
+              ? 'A company with this name already exists'
+              : 'A company with this registered email already exists',
+          );
+        }
 
-    const now = new Date();
-    const expiry = dto.accessExpiryDate
-      ? new Date(dto.accessExpiryDate)
-      : new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+        // An account of another company is never moved. Only an account without a company can be reused.
+        let adminUser = await users
+          .createQueryBuilder('user')
+          .where('LOWER(user.email) = :email', { email })
+          .getOne();
+        if (adminUser && (adminUser.companyId || adminUser.isSuperAdmin)) {
+          throw new ConflictException(EMAIL_IN_USE);
+        }
+        adminUser ??= users.create({ email, isSuperAdmin: false });
+        adminUser.name = dto.adminName?.trim() || adminUser.name || 'Company Admin';
+        adminUser.password = password;
+        adminUser.onboarded = true;
+        adminUser = await users.save(adminUser);
 
-    const company = this.companyRepository.create({
-      companyName: dto.companyName,
-      registeredEmail: dto.registeredEmail,
-      companySize: dto.companySize,
-      industry: dto.industry,
-      role: 'admin',
-      registeredUserId: adminUser.id,
-      accessStatus: dto.accessStatus || 'enabled',
-      accessStartDate: now,
-      accessExpiryDate: (dto.accessStatus === 'time_limited' ? expiry : null) as any,
-    });
-    const savedCompany = await this.companyRepository.save(company);
+        const now = new Date();
+        const expiry = dto.accessExpiryDate
+          ? new Date(dto.accessExpiryDate)
+          : new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+        const company = await companies.save(
+          companies.create({
+            companyName,
+            registeredEmail: email,
+            companySize: dto.companySize,
+            industry: dto.industry,
+            role: 'admin',
+            registeredUserId: adminUser.id,
+            accessStatus: dto.accessStatus || 'enabled',
+            accessStartDate: now,
+            accessExpiryDate: (dto.accessStatus === 'time_limited' ? expiry : null) as any,
+          }),
+        );
 
-    // Link user to company
-    adminUser.companyId = savedCompany.id;
-    await this.userRepository.save(adminUser);
+        // The company gets its own roles, so the admin never works with a role shared between tenants
+        const roles = await this.rolesService.seedCompanyRoles(company.id, manager.getRepository(Role));
+        adminUser.companyId = company.id;
+        adminUser.roleId = roles.find((role) => role.name === 'Admin')!.id;
+        await users.save(adminUser);
 
-    return {
-      message: 'Company created successfully',
-      company: savedCompany,
-      adminUser: {
-        id: adminUser.id,
-        email: adminUser.email,
-        name: adminUser.name,
-      },
-    };
+        return {
+          message: 'Company created successfully',
+          company,
+          adminUser: { id: adminUser.id, email: adminUser.email, name: adminUser.name },
+        };
+      })
+      .catch(rethrowEmailInUse);
   }
 
   async listCompanies() {

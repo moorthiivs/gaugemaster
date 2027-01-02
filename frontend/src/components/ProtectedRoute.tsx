@@ -13,7 +13,7 @@ export default function ProtectedRoute({
   module?: string | string[];
   action?: "create" | "edit" | "view" | "delete" | ("create" | "edit" | "view" | "delete")[];
 }) {
-  const { user, token, loading, isNewCustomer, inspectedCompany } = useAuth();
+  const { user, token, loading, inspectedCompany } = useAuth();
   const { canAccess } = usePermissions();
   const location = useLocation();
 
@@ -36,16 +36,6 @@ export default function ProtectedRoute({
       location.pathname === "/profile";
     if (!inspectedCompany && !isPlatformRoute) {
       return <Navigate to="/super-admin/companies" replace />;
-    }
-  } else {
-    // Redirect to onboarding if user has not completed setup
-    if (isNewCustomer && location.pathname !== "/onboarding") {
-      return <Navigate to="/onboarding" replace />;
-    }
-
-    // Prevent accessing onboarding if setup is complete
-    if (!isNewCustomer && location.pathname === "/onboarding") {
-      return <Navigate to="/dashboard" replace />;
     }
   }
 

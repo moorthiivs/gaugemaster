@@ -15,7 +15,6 @@ describe('CompanyController', () => {
         {
           provide: CompanyService,
           useValue: {
-            create: jest.fn(),
             findAll: jest.fn(),
           },
         },

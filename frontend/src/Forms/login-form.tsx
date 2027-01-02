@@ -1,12 +1,10 @@
 import { useState, useEffect } from "react"
-import { useNavigate, useLocation, Link } from "react-router-dom"
+import { useNavigate, useLocation } from "react-router-dom"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { useAuth } from "@/lib/auth"
 import { useToast } from "@/hooks/use-toast"
-import { API_URL } from "@/lib/httpClient"
-import axios from "axios"
 
 export function LoginForm() {
 
@@ -22,16 +20,11 @@ export function LoginForm() {
     const redirectParam = searchParams.get("redirect");
     const stateFrom = (location.state as any)?.from?.pathname;
     let from = "/dashboard";
-    if (redirectParam && redirectParam !== "/login" && redirectParam !== "/register" && redirectParam !== "/") {
+    if (redirectParam && redirectParam !== "/login" && redirectParam !== "/") {
         from = redirectParam;
-    } else if (stateFrom && stateFrom !== "/login" && stateFrom !== "/register" && stateFrom !== "/") {
+    } else if (stateFrom && stateFrom !== "/login" && stateFrom !== "/") {
         from = stateFrom;
     }
-
-    // Auth configuration from backend
-    const [authConfig, setAuthConfig] = useState<{
-        registrationEnabled: boolean;
-    } | null>(null);
 
     useEffect(() => {
         const params = new URLSearchParams(location.search);
@@ -43,17 +36,6 @@ export function LoginForm() {
             });
         }
     }, [location.search, toast]);
-
-    useEffect(() => {
-        axios.get(`${API_URL}/auth/config`)
-            .then(res => setAuthConfig(res.data))
-            .catch(() => {
-                // Fallback: assume no registration
-                setAuthConfig({ registrationEnabled: false });
-            });
-    }, []);
-
-    const showRegistration = authConfig?.registrationEnabled;
 
     const handlePassword = async (e: React.FormEvent) => {
         e.preventDefault()
@@ -70,10 +52,7 @@ export function LoginForm() {
                 return;
             }
 
-            // Check if user needs onboarding after login
-            const setupCompleted = localStorage.getItem('setupCompleted')
-            const redirectTo = !setupCompleted ? "/onboarding" : from
-            navigate(redirectTo, { replace: true })
+            navigate(from, { replace: true })
         } catch (e: any) {
             toast({
                 title: "Sign-in failed",
@@ -122,15 +101,6 @@ export function LoginForm() {
 
             </div>
 
-            {/* Registration link — only shown when backend allows public registration */}
-            {showRegistration && (
-                <div className="text-center text-sm">
-                    Don&apos;t have an account?{" "}
-                    <Link to="/register" className="underline underline-offset-4">
-                        Sign up
-                    </Link>
-                </div>
-            )}
         </form >
     )
 }

@@ -60,7 +60,7 @@ export interface CreateCompanyDto {
   companySize?: string;
   industry?: string;
   adminName?: string;
-  adminPassword?: string;
+  adminPassword: string;
   accessStatus?: "enabled" | "disabled" | "time_limited";
   accessExpiryDate?: string;
 }

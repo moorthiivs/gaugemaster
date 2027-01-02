@@ -200,6 +200,20 @@ export default function UserManagement() {
       return;
     }
 
+    if (userPassword ? userPassword.trim().length < 8 : !editingUser) {
+      toast({
+        title: "Password Required",
+        description: "Enter a password of at least 8 characters.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    if (!editingUser && !userRoleId) {
+      toast({ title: "Role Required", description: "Select a role for the user.", variant: "destructive" });
+      return;
+    }
+
     setSavingUser(true);
     try {
       const payload = {
@@ -764,11 +778,11 @@ export default function UserManagement() {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-1.5">
                 <Label className="text-xs font-semibold">
-                  Password {editingUser && <span className="text-muted-foreground font-normal">(Leave blank to keep unchanged)</span>}
+                  Password {editingUser ? <span className="text-muted-foreground font-normal">(Leave blank to keep unchanged)</span> : "*"}
                 </Label>
                 <Input
                   type="password"
-                  placeholder={editingUser ? "••••••••" : "Enter password"}
+                  placeholder={editingUser ? "••••••••" : "At least 8 characters"}
                   value={userPassword}
                   onChange={(e) => setUserPassword(e.target.value)}
                 />

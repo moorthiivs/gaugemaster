@@ -385,8 +385,8 @@ export class RolesService implements OnModuleInit {
     }
   }
 
-  async seedCompanyRoles(companyId: string): Promise<Role[]> {
-    const existing = await this.roleRepository.find({ where: { companyId } });
+  async seedCompanyRoles(companyId: string, roleRepository = this.roleRepository): Promise<Role[]> {
+    const existing = await roleRepository.find({ where: { companyId } });
     const existingNames = new Set(existing.map((r) => r.name.toLowerCase()));
 
     const defaultRoles = [
@@ -444,8 +444,8 @@ export class RolesService implements OnModuleInit {
     const results = [...existing];
     for (const rData of defaultRoles) {
       if (!existingNames.has(rData.name.toLowerCase())) {
-        const r = this.roleRepository.create(rData);
-        results.push(await this.roleRepository.save(r));
+        const r = roleRepository.create(rData);
+        results.push(await roleRepository.save(r));
       }
     }
     return results;

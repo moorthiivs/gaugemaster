@@ -1,5 +1,7 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsString, IsOptional, IsIn, IsDateString } from 'class-validator';
+import { Transform } from 'class-transformer';
+import { IsString, IsOptional, IsIn, IsDateString, IsEmail, IsNotEmpty, MinLength } from 'class-validator';
+import { MIN_PASSWORD_LENGTH, normalizeEmail } from '../../common/account';
 
 export class UpdateCompanyAccessDto {
   @ApiProperty({ description: 'Access status', enum: ['enabled', 'disabled', 'time_limited'] })
@@ -43,11 +45,14 @@ export class DeleteCompanyDto {
 
 export class CreateCompanyByAdminDto {
   @ApiProperty({ description: 'Company name' })
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()
+  @IsNotEmpty({ message: 'Company name is required' })
   companyName: string;
 
-  @ApiProperty({ description: 'Registered / contact email' })
-  @IsString()
+  @ApiProperty({ description: 'Email of the first admin; must not be used by any other account' })
+  @Transform(({ value }) => (typeof value === 'string' ? normalizeEmail(value) : value))
+  @IsEmail({}, { message: 'Enter a valid email address' })
   registeredEmail: string;
 
   @ApiProperty({ description: 'Company size', required: false })
@@ -65,10 +70,12 @@ export class CreateCompanyByAdminDto {
   @IsString()
   adminName?: string;
 
-  @ApiProperty({ description: 'Initial admin user password', required: false })
-  @IsOptional()
+  @ApiProperty({ description: 'Initial admin user password', minLength: MIN_PASSWORD_LENGTH })
   @IsString()
-  adminPassword?: string;
+  @MinLength(MIN_PASSWORD_LENGTH, {
+    message: `A password of at least ${MIN_PASSWORD_LENGTH} characters is required`,
+  })
+  adminPassword: string;
 
   @ApiProperty({ description: 'Access status', enum: ['enabled', 'disabled', 'time_limited'], required: false })
   @IsOptional()

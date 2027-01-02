@@ -24,6 +24,8 @@ import {
 } from "@/components/ui/dialog";
 import { CreateCompanyDto } from "@/lib/superAdminActions";
 
+const MIN_PASSWORD_LENGTH = 8;
+
 interface CreateCompanyModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -60,7 +62,7 @@ export default function CreateCompanyModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!companyName.trim() || !registeredEmail.trim()) return;
+    if (!companyName.trim() || !registeredEmail.trim() || adminPassword.trim().length < MIN_PASSWORD_LENGTH) return;
 
     setSaving(true);
     try {
@@ -70,13 +72,15 @@ export default function CreateCompanyModal({
         industry,
         companySize,
         adminName: adminName.trim() || "Company Admin",
-        adminPassword: adminPassword.trim() || "Admin@123",
+        adminPassword,
         accessStatus,
         accessExpiryDate: accessStatus === "time_limited" && expiryDate ? expiryDate.toISOString() : undefined,
       };
       await onCreate(dto);
       resetForm();
       onOpenChange(false);
+    } catch {
+      // The page already shows the reason; keep the form open so it can be corrected
     } finally {
       setSaving(false);
     }
@@ -195,14 +199,17 @@ export default function CreateCompanyModal({
 
               <div className="space-y-1.5">
                 <Label htmlFor="adminPassword" className="text-xs font-semibold">
-                  Initial Password <span className="text-xs font-normal text-muted-foreground">(Optional)</span>
+                  Initial Password <span className="text-destructive">*</span>
                 </Label>
                 <div className="relative">
                   <Lock className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
                   <Input
                     id="adminPassword"
                     type="password"
-                    placeholder="Defaults to Admin@123"
+                    autoComplete="new-password"
+                    placeholder={`At least ${MIN_PASSWORD_LENGTH} characters`}
+                    minLength={MIN_PASSWORD_LENGTH}
+                    required
                     className="pl-8 text-xs h-9"
                     value={adminPassword}
                     onChange={(e) => setAdminPassword(e.target.value)}
