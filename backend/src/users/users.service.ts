@@ -1,7 +1,8 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { User } from './user.entity';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { IsNull, Repository } from 'typeorm';
+import { isUUID } from 'class-validator';
 import { CreateUserDto } from '../dto/create-user.dto';
 import * as bcrypt from 'bcryptjs';
 import { Company } from 'src/company/entities/company.entity';
@@ -55,7 +56,7 @@ export class UsersService {
 
     if (user && user.companyId && !user.roleId) {
       const adminRole = await this.roleRepository.findOne({
-        where: [{ companyId: user.companyId, name: 'Admin' }, { name: 'Admin', isSystemDefault: true }],
+        where: [{ companyId: user.companyId, name: 'Admin' }, { name: 'Admin', isSystemDefault: true, companyId: IsNull() }],
       });
       if (adminRole) {
         user.roleId = adminRole.id;
@@ -85,6 +86,21 @@ export class UsersService {
     return this.userRepository.save(user);
   }
 
+  /**
+   * Finds a role (by id or name) that a user of this company may have: one of the
+   * company's own roles, or a shared system role. Roles of other companies are refused.
+   */
+  private async resolveAssignableRole(roleIdOrName: string, companyId?: string | null): Promise<Role> {
+    const key = isUUID(roleIdOrName) ? { id: roleIdOrName } : { name: roleIdOrName };
+    const role =
+      (companyId && (await this.roleRepository.findOne({ where: { ...key, companyId } }))) ||
+      (await this.roleRepository.findOne({ where: { ...key, companyId: IsNull() } }));
+    if (!role) {
+      throw new BadRequestException('The selected role does not exist in this company');
+    }
+    return role;
+  }
+
   async createUser(data: {
     name: string;
     email: string;
@@ -100,25 +116,14 @@ export class UsersService {
       throw new ConflictException('Email already registered');
     }
 
-    let targetCompanyId = data.companyId;
+    const targetCompanyId = data.companyId;
     if (!targetCompanyId) {
-      const firstCompany = await this.companyRepository.findOne({ where: {} });
-      if (firstCompany) {
-        targetCompanyId = firstCompany.id;
-      }
+      throw new BadRequestException('A company is required to create a user');
     }
 
-    let assignedRole: Role | undefined = undefined;
-    let targetRoleId = data.roleId;
-    if (targetRoleId) {
-      const foundRole = await this.roleRepository.findOne({
-        where: [{ id: targetRoleId }, { name: targetRoleId }],
-      });
-      if (foundRole) {
-        assignedRole = foundRole;
-        targetRoleId = foundRole.id;
-      }
-    }
+    const assignedRole = data.roleId
+      ? await this.resolveAssignableRole(data.roleId, targetCompanyId)
+      : undefined;
 
     const hashedPassword = data.password
       ? await bcrypt.hash(data.password, 10)
@@ -128,7 +133,7 @@ export class UsersService {
       name: data.name,
       email: data.email,
       password: hashedPassword,
-      roleId: targetRoleId || undefined,
+      roleId: assignedRole?.id,
       role: assignedRole,
       designation: data.designation,
       signature: data.signature,
@@ -170,15 +175,9 @@ export class UsersService {
     if (data.companyId && !user.isSuperAdmin) user.companyId = data.companyId;
 
     if (data.roleId !== undefined && data.roleId !== '') {
-      const foundRole = await this.roleRepository.findOne({
-        where: [{ id: data.roleId }, { name: data.roleId }],
-      });
-      if (foundRole) {
-        user.roleId = foundRole.id;
-        user.role = foundRole;
-      } else {
-        user.roleId = data.roleId;
-      }
+      const role = await this.resolveAssignableRole(data.roleId, user.companyId);
+      user.roleId = role.id;
+      user.role = role;
     }
 
     if (data.password && data.password.trim() !== '') {

@@ -17,6 +17,7 @@ import { UsersService } from './users.service';
 import { CreateUserDto } from '../dto/create-user.dto';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { RequirePermission } from '../auth/require-permission.decorator';
+import { assertSameCompany, resolveCompanyScope } from '../common/tenant';
 
 @ApiTags('api/Users')
 @UseGuards(AuthGuard('jwt'), PermissionsGuard)
@@ -27,19 +28,14 @@ export class UsersController {
   @Get()
   @RequirePermission('users', 'view')
   async findAll(@Req() req: any, @Query('companyId') queryCompanyId?: string) {
-    const isSuperAdmin = !!req.user?.isSuperAdmin;
-    const effectiveCompanyId = isSuperAdmin ? (queryCompanyId || req.user?.companyId) : req.user?.companyId;
-    return this.usersService.findAll(effectiveCompanyId);
+    return this.usersService.findAll(resolveCompanyScope(req.user, queryCompanyId));
   }
 
   @Get(':id')
   @RequirePermission('users', 'view')
   async findOne(@Param('id') id: string, @Req() req: any) {
     const user = await this.usersService.findOne(id);
-    const isSuperAdmin = !!req.user?.isSuperAdmin;
-    if (!isSuperAdmin && user.companyId && req.user?.companyId && user.companyId !== req.user.companyId) {
-      throw new ForbiddenException('Access denied to user outside your company');
-    }
+    assertSameCompany(req.user, user.companyId, 'Access denied to user outside your company');
     return user;
   }
 
@@ -47,8 +43,7 @@ export class UsersController {
   @RequirePermission('users', 'create')
   @ApiBody({ type: CreateUserDto })
   register(@Body() createUserDto: CreateUserDto, @Req() req: any) {
-    const isSuperAdmin = !!req.user?.isSuperAdmin;
-    const effectiveCompanyId = isSuperAdmin ? ((createUserDto as any).companyId || req.user?.companyId) : req.user?.companyId;
+    const effectiveCompanyId = resolveCompanyScope(req.user, (createUserDto as any).companyId);
     return this.usersService.createUser({
       name: createUserDto.name,
       email: createUserDto.email,
@@ -73,8 +68,7 @@ export class UsersController {
     },
     @Req() req: any,
   ) {
-    const isSuperAdmin = !!req.user?.isSuperAdmin;
-    const effectiveCompanyId = isSuperAdmin ? (body.companyId || req.user?.companyId) : req.user?.companyId;
+    const effectiveCompanyId = resolveCompanyScope(req.user, body.companyId);
     return this.usersService.createUser({
       ...body,
       companyId: effectiveCompanyId,
@@ -99,13 +93,13 @@ export class UsersController {
     @Req() req: any,
   ) {
     const targetUser = await this.usersService.findOne(id);
-    const isSuperAdmin = !!req.user?.isSuperAdmin;
-    if (!isSuperAdmin && targetUser.companyId && req.user?.companyId && targetUser.companyId !== req.user.companyId) {
-      throw new ForbiddenException('Cannot modify user outside your company');
+    assertSameCompany(req.user, targetUser.companyId, 'Cannot modify user outside your company');
+    if (targetUser.isSuperAdmin && !req.user?.isSuperAdmin) {
+      throw new ForbiddenException('Only a super admin can modify a super admin');
     }
 
     const payload = { ...body };
-    if (!isSuperAdmin) {
+    if (!req.user?.isSuperAdmin) {
       delete (payload as any).isSuperAdmin;
       payload.companyId = req.user?.companyId;
     }
@@ -116,10 +110,7 @@ export class UsersController {
   @RequirePermission('users', 'delete')
   async removeUser(@Param('id') id: string, @Req() req: any) {
     const targetUser = await this.usersService.findOne(id);
-    const isSuperAdmin = !!req.user?.isSuperAdmin;
-    if (!isSuperAdmin && targetUser.companyId && req.user?.companyId && targetUser.companyId !== req.user.companyId) {
-      throw new ForbiddenException('Cannot delete user outside your company');
-    }
+    assertSameCompany(req.user, targetUser.companyId, 'Cannot delete user outside your company');
     return this.usersService.removeUser(id);
   }
 }

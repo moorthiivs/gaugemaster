@@ -8,7 +8,7 @@ import { LoginDto } from '../dto/login.dto';
 import * as bcrypt from 'bcryptjs';
 import { CreateUserDto } from 'src/dto/create-user.dto';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { IsNull, Repository } from 'typeorm';
 import { Company } from '../company/entities/company.entity';
 import { Role } from '../roles/role.entity';
 
@@ -165,7 +165,7 @@ export class AuthService {
     let userRole: Role | null | undefined = user.role;
     if (user.companyId && (!userRole || !user.roleId)) {
       userRole = await this.roleRepository.findOne({
-        where: [{ companyId: user.companyId, name: 'Admin' }, { name: 'Admin', isSystemDefault: true }],
+        where: [{ companyId: user.companyId, name: 'Admin' }, { name: 'Admin', isSystemDefault: true, companyId: IsNull() }],
       });
       if (userRole && !user.roleId) {
         user.roleId = userRole.id;
