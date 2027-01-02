@@ -13,6 +13,7 @@ interface Measurements {
 }
 
 const NO_READINGS = 'No readings have been entered. Enter at least one measured reading before saving the calibration.';
+const NOTHING_JUDGED = 'No reading has been judged yet. Enter at least one measured reading with its limits before saving the calibration.';
 
 /**
  * Calculates the verdict from the measured readings. This is the only source of a calculated
@@ -33,7 +34,7 @@ function judgeTables<T extends Measurements>(data: T): T & { verdict: Verdict } 
     throw new BadRequestException(`The calibration tables could not be calculated: ${e?.message || e}`);
   }
   const judged = result.passCount + result.failCount > 0 || result.overallVerdict === 'CONDITIONAL';
-  if (!judged) throw new BadRequestException(NO_READINGS);
+  if (!judged) throw new BadRequestException(NOTHING_JUDGED);
   return { ...data, layout_blocks: result.layoutBlocks, verdict: result.overallVerdict };
 }
 

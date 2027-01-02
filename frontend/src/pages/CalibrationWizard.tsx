@@ -3274,7 +3274,9 @@ export default function CalibrationWizard() {
   };
 
   const noVerdictMessage = () =>
-    !wizardIsCanvas && calPoints.some((p) => !isBlankReading(p.ascending_reading))
+    wizardIsCanvas
+      ? "No reading has been judged yet. Enter at least one measured reading with its limits to continue."
+      : calPoints.some((p) => !isBlankReading(p.ascending_reading))
       ? "Enter a tolerance so the readings can be judged."
       : "No readings have been entered. Enter at least one measured reading to continue.";
 
@@ -7371,7 +7373,7 @@ export default function CalibrationWizard() {
                       {verdictStats.blank > 0 && (
                         <>
                           <span>&bull;</span>
-                          <span className="font-semibold">{verdictStats.blank} not measured</span>
+                          <span className="font-semibold">{verdictStats.blank} not judged</span>
                         </>
                       )}
                       <span>out of {verdictStats.total} test points</span>
