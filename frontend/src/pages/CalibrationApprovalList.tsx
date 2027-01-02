@@ -564,7 +564,7 @@ export default function CalibrationApprovalList() {
                 : "bg-red-500/10 text-red-700 border-red-500/30"
             }
           >
-            {row.original.verdict || "PASS"}
+            {row.original.verdict || "-"}
           </Badge>
         ),
       },
@@ -1292,7 +1292,7 @@ export default function CalibrationApprovalList() {
                                   : "bg-red-500/10 text-red-700 border-red-500/30 font-bold"
                               }
                             >
-                              Verdict: {selectedRecord.verdict || "PASS"}
+                              Verdict: {selectedRecord.verdict || "-"}
                             </Badge>
                           </div>
                           <div className="p-3 bg-card overflow-x-auto space-y-3">
@@ -1311,7 +1311,7 @@ export default function CalibrationApprovalList() {
                                   : "bg-red-500/10 text-red-700 border-red-500/30 font-bold"
                               }
                             >
-                              Verdict: {selectedRecord.verdict || "PASS"}
+                              Verdict: {selectedRecord.verdict || "-"}
                             </Badge>
                           </div>
                           <table className="w-full text-xs text-left">
@@ -1326,7 +1326,7 @@ export default function CalibrationApprovalList() {
                             </thead>
                             <tbody className="divide-y font-mono">
                               {points.map((pt: any, idx: number) => {
-                                const ptStatus = pt.status || "PASS";
+                                const ptStatus = pt.status || "Not measured";
                                 return (
                                   <tr key={idx} className="hover:bg-muted/20">
                                     <td className="px-3 py-2 font-semibold text-foreground">{pt.point_number || idx + 1}</td>
@@ -1342,7 +1342,9 @@ export default function CalibrationApprovalList() {
                                           className={
                                             ptStatus === "PASS"
                                               ? "bg-emerald-500/10 text-emerald-700 border-emerald-500/30 text-[10px]"
-                                              : "bg-red-500/10 text-red-700 border-red-500/30 text-[10px]"
+                                              : pt.status
+                                                ? "bg-red-500/10 text-red-700 border-red-500/30 text-[10px]"
+                                                : "bg-muted text-muted-foreground text-[10px]"
                                           }
                                         >
                                           {ptStatus}
@@ -1649,7 +1651,7 @@ export default function CalibrationApprovalList() {
                     : "bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-bold border-emerald-500/30"
                 }
               >
-                {selectedRecord?.verdict || "PASS"}
+                {selectedRecord?.verdict || "-"}
               </Badge>
             </div>
 

@@ -3375,6 +3375,7 @@ export default function CalibrationWizard() {
     try {
       // The default tolerance applies to points without their own; the server needs it to judge them
       let pointsToSave = calPoints.map((p) => (Number(p.tolerance) > 0 ? p : { ...p, tolerance: calTolerance }));
+      if (!wizardIsCanvas) setCalPoints(pointsToSave); // the certificate preview shows what was saved
       if (wizardIsCanvas && wizardLayoutBlocks.length > 0) {
         const synced = syncCalPointsFromCanvas(wizardLayoutBlocks);
         if (synced.length > 0) {
@@ -4155,7 +4156,7 @@ export default function CalibrationWizard() {
                           const isManualJudge = Boolean(col.isManualJudgement) || (col as any).judgementMode === "manual" || !hasColFormula;
 
                           if (isManualJudge) {
-                            const currentVal = row[col.id] || (isJudgementCol ? (row.status || row.judgement) : "") || "OK";
+                            const currentVal = row[col.id] || row.status || row.judgement || "";
                             return (
                               <td
                                 key={rIdx}
@@ -4163,7 +4164,7 @@ export default function CalibrationWizard() {
                                 className="py-0.5 px-1 text-center"
                               >
                                 <JudgementCellControl
-                                  value={currentVal}
+                                  value={isBlankReading(currentVal) ? "" : currentVal}
                                   onChange={(newVal) => {
                                     handleWizardCanvasCellChange(
                                       bIdx,
@@ -5025,11 +5026,11 @@ export default function CalibrationWizard() {
                       const isManualJudge = Boolean(col.isManualJudgement) || (col as any).judgementMode === "manual" || !hasColFormula;
 
                       if (isManualJudge) {
-                        const currentVal = row[col.id] || (isJudgementCol ? (row.status || row.judgement) : "") || "OK";
+                        const currentVal = row[col.id] || row.status || row.judgement || "";
                         return (
                           <td key={col.id} className="py-0.5 px-1 text-center min-w-[100px]">
                             <JudgementCellControl
-                              value={currentVal}
+                              value={isBlankReading(currentVal) ? "" : currentVal}
                               onChange={(newVal) => {
                                 handleWizardCanvasCellChange(
                                   bIdx,
@@ -5681,9 +5682,9 @@ export default function CalibrationWizard() {
                                       <td className="p-2">
                                         <span className={cn(
                                           "px-1.5 py-0.5 rounded text-[10px] font-bold uppercase",
-                                          pt.status?.toUpperCase() === "PASS" ? "bg-emerald-500/10 text-emerald-600" : "bg-red-500/10 text-red-600"
+                                          !pt.status ? "bg-muted text-muted-foreground" : pt.status.toUpperCase() === "PASS" ? "bg-emerald-500/10 text-emerald-600" : "bg-red-500/10 text-red-600"
                                         )}>
-                                          {pt.status || "PASS"}
+                                          {pt.status || "Not measured"}
                                         </span>
                                       </td>
                                     </tr>

@@ -27,7 +27,7 @@ export const JudgementCellControl: React.FC<JudgementCellControlProps> = ({
   className = "",
   size = "sm",
 }) => {
-  const normalizedVal = value !== undefined && value !== null ? String(value).trim() : "OK";
+  const normalizedVal = value !== undefined && value !== null ? String(value).trim() : "";
   const upperVal = normalizedVal.toUpperCase();
 
   // Find if normalizedVal matches any standard option (case-insensitive)
@@ -97,8 +97,7 @@ export const JudgementCellControl: React.FC<JudgementCellControlProps> = ({
           disabled={disabled}
           onClick={() => {
             setIsCustomMode(false);
-            const fallback = "OK";
-            onChange(fallback);
+            onChange("");
           }}
           className="h-7 w-6 p-0 text-muted-foreground hover:text-foreground shrink-0 rounded"
           title="Switch back to standard options (OK, NOT OK, etc.)"
@@ -110,7 +109,7 @@ export const JudgementCellControl: React.FC<JudgementCellControlProps> = ({
   }
 
   // Display standard shadcn select
-  const selectValue = matchedStandard || "OK";
+  const selectValue = matchedStandard || ""; // nothing chosen yet shows "Select", never OK
 
   return (
     <div className={`relative inline-block w-full min-w-[95px] ${className}`}>
