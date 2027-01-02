@@ -10,7 +10,8 @@ interface ExportTable {
   row?: string;
 }
 
-const own = '"companyId" = $1';
+// Compared as text: some tables store the company id as uuid, others as text
+const own = '"companyId"::text = $1';
 const companyTable = (table: string, row?: string): ExportTable => ({ table, where: `t.${own}`, row });
 const childOf = (table: string, column: string, parent: string): ExportTable => ({
   table,
@@ -19,7 +20,7 @@ const childOf = (table: string, column: string, parent: string): ExportTable => 
 
 export const COMPANY_TABLES: ExportTable[] = [
   // registeredUserId points to a user that is only inserted further down; it is set at the end
-  { table: 'companies', where: 't.id = $1', row: `to_jsonb(t) - 'registeredUserId'` },
+  { table: 'companies', where: 't.id::text = $1', row: `to_jsonb(t) - 'registeredUserId'` },
   companyTable('roles'),
   companyTable('users', `to_jsonb(t) - 'password'`),
   companyTable('settings', `to_jsonb(t) #- '{smtpConfig,password}' #- '{aiConfig,apiKey}'`),
@@ -61,6 +62,33 @@ export const NOT_EXPORTED: Record<string, string> = {
 const BATCH = 200;
 const quote = (text: string) => `'${text.replace(/'/g, "''")}'`;
 
+const LINKS_SQL = `
+  SELECT child.relname AS "table", a.attname AS "column", parent.relname AS ref, a.attnotnull AS required
+  FROM pg_constraint c
+  JOIN pg_class child ON child.oid = c.conrelid
+  JOIN pg_class parent ON parent.oid = c.confrelid
+  JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
+  WHERE c.contype = 'f' AND child.relnamespace = current_schema()::regnamespace`;
+
+/**
+ * Some records point to rows outside the backup, such as a platform administrator who created
+ * them. Those links are emptied: otherwise the file cannot be restored into an empty database.
+ */
+function emptyOutsideLinks(table: string, links: any[]): string {
+  const position = (name: string) => COMPANY_TABLES.findIndex((t) => t.table === name);
+  return links
+    .filter((link) => link.table === table && !link.required && link.ref !== table)
+    .map(({ column, ref }) => {
+      const parent = COMPANY_TABLES[position(ref)];
+      const inBackup = parent && position(ref) < position(table);
+      const value = inBackup
+        ? `CASE WHEN t."${column}" IN (SELECT t.id FROM "${ref}" t WHERE ${parent.where}) THEN t."${column}" END`
+        : 'NULL';
+      return ` || jsonb_build_object('${column}', ${value})`;
+    })
+    .join('');
+}
+
 export async function* exportCompanySql(
   db: { query(sql: string, params?: any[]): Promise<any[]> },
   companyId: string,
@@ -69,7 +97,10 @@ export async function* exportCompanySql(
   yield `-- Passwords and mail/AI/Drive secrets are not included; users set a new password after a restore.\n`;
   yield `SET client_encoding = 'UTF8';\nSET standard_conforming_strings = on;\nBEGIN;\n`;
 
-  for (const { table, where, row = 'to_jsonb(t)' } of COMPANY_TABLES) {
+  const links = await db.query(LINKS_SQL);
+
+  for (const { table, where, row: columns = 'to_jsonb(t)' } of COMPANY_TABLES) {
+    const row = `(${columns})${emptyOutsideLinks(table, links)}`;
     let last: string | null = null;
     for (;;) {
       const rows = await db.query(

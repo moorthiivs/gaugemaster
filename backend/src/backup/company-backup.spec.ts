@@ -40,7 +40,7 @@ describe('Bug 5: a backup holds only the data of its own company', () => {
     for await (const chunk of exportCompanySql(db, COMPANY)) sql += chunk;
 
     expect(queries.length).toBeGreaterThanOrEqual(COMPANY_TABLES.length);
-    for (const q of queries) {
+    for (const q of queries.filter((q) => !q.sql.includes('pg_constraint'))) {
       expect(q.params[0]).toBe(COMPANY);
       expect(q.sql).toMatch(/WHERE .*\$1/s);
     }
@@ -48,6 +48,27 @@ describe('Bug 5: a backup holds only the data of its own company', () => {
     expect(queries.find((q) => q.sql.includes('FROM "settings"'))!.sql).toMatch(/smtpConfig,password.*aiConfig,apiKey/);
     // quotes are escaped for SQL, backslashes are left alone
     expect(sql).toContain(`'{"id":"i1","name":"O''Ring \\\\ gauge"}'`);
+  });
+
+  it('empties links to records outside the backup, so that it can always be restored', async () => {
+    const queries: string[] = [];
+    const db = {
+      query: async (sql: string) => {
+        queries.push(sql);
+        return sql.includes('pg_constraint')
+          ? [
+              { table: 'instruments', column: 'userId', ref: 'users', required: false },
+              { table: 'instruments', column: 'jobId', ref: 'upload_jobs', required: false },
+              { table: 'companies', column: 'registeredUserId', ref: 'users', required: false },
+            ]
+          : [];
+      },
+    };
+    for await (const _ of exportCompanySql(db, COMPANY)) void _;
+    const instruments = queries.find((q) => q.includes('FROM "instruments" t'))!;
+    expect(instruments).toContain(`t."userId" IN (SELECT t.id FROM "users" t WHERE t."companyId"::text = $1)`);
+    expect(instruments).toContain(`'jobId', NULL`);
+    expect(queries.find((q) => q.includes('FROM "companies" t'))).toContain(`'registeredUserId', NULL`);
   });
 
   it('a company user cannot download an old whole-database backup; a super admin can', async () => {
