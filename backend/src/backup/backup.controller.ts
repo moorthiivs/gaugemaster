@@ -43,7 +43,7 @@ export class BackupController {
     @Post('now')
     @UseGuards(AuthGuard('jwt'), PermissionsGuard)
     @RequirePermission('settings', 'edit')
-    @ApiOperation({ summary: 'Trigger an instant database backup' })
+    @ApiOperation({ summary: 'Create a backup of the company data now' })
     async createBackup(
         @Body('companyId') clientCompanyId: string,
         @Body('userId') bodyUserId: string,
@@ -79,7 +79,7 @@ export class BackupController {
         @Req() req: any,
     ) {
         const companyId = this.getEffectiveCompanyId(req, clientCompanyId);
-        const { filePath, fileName } = await this.backupService.getBackupFilePath(id, companyId);
+        const { filePath, fileName } = await this.backupService.getBackupFilePath(id, companyId, !!req.user?.isSuperAdmin);
         res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
         res.setHeader('Content-Type', 'application/gzip');
         res.sendFile(filePath);

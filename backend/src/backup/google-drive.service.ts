@@ -8,6 +8,9 @@ import * as path from 'path';
 import * as crypto from 'crypto';
 import { DriveToken } from './drive-token.entity';
 
+/** How long a user may take on Google's consent page */
+const OAUTH_STATE_MAX_AGE_MS = 15 * 60 * 1000;
+
 @Injectable()
 export class GoogleDriveService {
     private readonly logger = new Logger(GoogleDriveService.name);
@@ -64,21 +67,19 @@ export class GoogleDriveService {
 
     /** Exchange the authorization code for tokens and store them */
     async handleCallback(code: string, rawState: string): Promise<DriveToken> {
-        let companyId = rawState;
-        // Verify state signature if signed format
-        if (rawState && rawState.includes('.')) {
-            const secret = this.configService.get<string>('JWT_SECRET') || 'gaugemaster-oauth-secret';
-            const [payloadStr, signature] = rawState.split('.');
-            const expectedSig = crypto.createHmac('sha256', secret).update(payloadStr).digest('base64url');
-            if (signature !== expectedSig) {
-                throw new BadRequestException('OAuth state validation failed: untrusted or forged state');
-            }
-            try {
-                const parsed = JSON.parse(Buffer.from(payloadStr, 'base64url').toString('utf8'));
-                companyId = parsed.companyId;
-            } catch {
-                throw new BadRequestException('Invalid OAuth state payload format');
-            }
+        // The state must be one that getAuthUrl signed for a logged-in user, and recent
+        const secret = this.configService.get<string>('JWT_SECRET') || 'gaugemaster-oauth-secret';
+        const [payloadStr = '', signature = ''] = (rawState || '').split('.');
+        const expectedSig = crypto.createHmac('sha256', secret).update(payloadStr).digest('base64url');
+        if (
+            signature.length !== expectedSig.length ||
+            !crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expectedSig))
+        ) {
+            throw new BadRequestException('OAuth state validation failed: untrusted or forged state');
+        }
+        const { companyId, ts } = JSON.parse(Buffer.from(payloadStr, 'base64url').toString('utf8'));
+        if (!ts || Date.now() - ts > OAUTH_STATE_MAX_AGE_MS) {
+            throw new BadRequestException('The Google Drive link has expired. Please connect again.');
         }
 
         if (!companyId) {

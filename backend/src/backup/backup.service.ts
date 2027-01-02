@@ -1,18 +1,17 @@
-import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, LessThan } from 'typeorm';
-import { ConfigService } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { BackupRecord } from './backup-record.entity';
 import { BackupSchedule } from './backup-schedule.entity';
 import { CreateBackupScheduleDto } from './dto/create-backup-schedule.dto';
 import { GoogleDriveService } from './google-drive.service';
-import { exec } from 'child_process';
-import { promisify } from 'util';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as zlib from 'zlib';
+import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
+import { exportCompanySql } from './company-export';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import timezone from 'dayjs/plugin/timezone';
@@ -21,20 +20,19 @@ dayjs.extend(utc);
 dayjs.extend(timezone);
 
 
-const execAsync = promisify(exec);
+/** Marks files that hold one company only. Older files are dumps of the whole database. */
+const COMPANY_BACKUP_PREFIX = 'company-backup_';
 
 @Injectable()
 export class BackupService {
     private readonly logger = new Logger(BackupService.name);
     private readonly backupDir: string;
-    private readonly pgDumpPath: string;
 
     constructor(
         @InjectRepository(BackupRecord)
         private readonly backupRecordRepo: Repository<BackupRecord>,
         @InjectRepository(BackupSchedule)
         private readonly backupScheduleRepo: Repository<BackupSchedule>,
-        private readonly configService: ConfigService,
         private readonly googleDriveService: GoogleDriveService,
     ) {
         // Store backups in a 'backups' directory at project root
@@ -42,36 +40,6 @@ export class BackupService {
         if (!fs.existsSync(this.backupDir)) {
             fs.mkdirSync(this.backupDir, { recursive: true });
         }
-
-        // Auto-detect pg_dump path
-        this.pgDumpPath = this.findPgDump();
-        this.logger.log(`pg_dump located at: ${this.pgDumpPath}`);
-    }
-
-    /** Search for pg_dump in common installation paths (Windows) or fall back to PATH */
-    private findPgDump(): string {
-        if (process.platform === 'win32') {
-            // Search common PostgreSQL install locations on Windows
-            const programDirs = [
-                'C:\\Program Files\\PostgreSQL',
-                'C:\\Program Files (x86)\\PostgreSQL',
-            ];
-            for (const baseDir of programDirs) {
-                if (fs.existsSync(baseDir)) {
-                    try {
-                        const versions = fs.readdirSync(baseDir).sort().reverse(); // newest first
-                        for (const ver of versions) {
-                            const pgDump = path.join(baseDir, ver, 'bin', 'pg_dump.exe');
-                            if (fs.existsSync(pgDump)) {
-                                return `"${pgDump}"`;
-                            }
-                        }
-                    } catch { /* ignore read errors */ }
-                }
-            }
-        }
-        // Fallback: assume pg_dump is in PATH (Linux, Mac, Docker, or custom install)
-        return 'pg_dump';
     }
 
     // ─── INSTANT BACKUP ──────────────────────────────────────────────
@@ -96,39 +64,13 @@ export class BackupService {
     }
 
     private async runBackup(record: BackupRecord): Promise<void> {
-        const dbHost = this.configService.get('DB_HOST');
-        const dbPort = this.configService.get('DB_PORT') || '5432';
-        const dbUser = this.configService.get('DB_USERNAME');
-        const dbPass = this.configService.get('DB_PASSWORD');
-        const dbName = this.configService.get('DB_NAME');
-
         const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-        const sqlFileName = `backup_${record.companyId}_${timestamp}.sql`;
-        const gzFileName = `${sqlFileName}.gz`;
-        const sqlFilePath = path.join(this.backupDir, sqlFileName);
+        const gzFileName = `${COMPANY_BACKUP_PREFIX}${record.companyId}_${timestamp}.sql.gz`;
         const gzFilePath = path.join(this.backupDir, gzFileName);
 
         try {
-            // Build pg_dump command with SSL mode for Azure
-            const pgDumpCmd = `${this.pgDumpPath} --host=${dbHost} --port=${dbPort} --username=${dbUser} --dbname=${dbName} --no-password --file="${sqlFilePath}"`;
-
-            // Set password and SSL mode via env variable
-            const sslMode = this.configService.get('DB_SSLMODE') || 'prefer';
-            const env = { ...process.env, PGPASSWORD: dbPass, PGSSLMODE: sslMode };
-
-            this.logger.log(`Starting pg_dump for company ${record.companyId}...`);
-            await execAsync(pgDumpCmd, { env, timeout: 300000 }); // 5 min timeout
-
-            // Compress the SQL file
-            this.logger.log('Compressing backup...');
-            await pipeline(
-                fs.createReadStream(sqlFilePath),
-                zlib.createGzip({ level: 9 }),
-                fs.createWriteStream(gzFilePath),
-            );
-
-            // Remove the uncompressed file
-            fs.unlinkSync(sqlFilePath);
+            this.logger.log(`Exporting data of company ${record.companyId}...`);
+            await this.exportCompany(record.companyId, gzFilePath);
 
             // Get file size
             const stats = fs.statSync(gzFilePath);
@@ -163,11 +105,27 @@ export class BackupService {
             await this.backupRecordRepo.save(record);
 
             // Cleanup partial files
-            if (fs.existsSync(sqlFilePath)) fs.unlinkSync(sqlFilePath);
             if (fs.existsSync(gzFilePath)) fs.unlinkSync(gzFilePath);
 
             this.logger.error(`Backup failed: ${error.message}`);
             throw error;
+        }
+    }
+
+    /** Writes the company's own data, read in one consistent snapshot, to a compressed SQL file. */
+    private async exportCompany(companyId: string, filePath: string): Promise<void> {
+        const runner = this.backupRecordRepo.manager.connection.createQueryRunner();
+        await runner.connect();
+        try {
+            await runner.startTransaction('REPEATABLE READ');
+            await pipeline(
+                Readable.from(exportCompanySql(runner, companyId)),
+                zlib.createGzip({ level: 9 }),
+                fs.createWriteStream(filePath),
+            );
+        } finally {
+            if (runner.isTransactionActive) await runner.rollbackTransaction(); // read-only
+            await runner.release();
         }
     }
 
@@ -183,13 +141,18 @@ export class BackupService {
 
     // ─── DOWNLOAD BACKUP ─────────────────────────────────────────────
 
-    async getBackupFilePath(backupId: string, companyId: string): Promise<{ filePath: string; fileName: string }> {
+    async getBackupFilePath(backupId: string, companyId: string, isSuperAdmin = false): Promise<{ filePath: string; fileName: string }> {
         const record = await this.backupRecordRepo.findOne({
             where: { id: backupId, companyId },
         });
 
         if (!record) {
             throw new NotFoundException('Backup not found');
+        }
+        if (!isSuperAdmin && !record.fileName?.startsWith(COMPANY_BACKUP_PREFIX)) {
+            throw new ForbiddenException(
+                'This older backup contains the whole database and can only be downloaded by the platform administrator. Please create a new backup.',
+            );
         }
         if (record.status !== 'completed') {
             throw new BadRequestException('Backup is not yet completed');

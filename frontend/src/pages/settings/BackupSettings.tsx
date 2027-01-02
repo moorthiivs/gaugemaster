@@ -200,8 +200,12 @@ export default function BackupSettings() {
             a.download = backup.fileName || "backup.sql.gz";
             a.click();
             window.URL.revokeObjectURL(url);
-        } catch {
-            toast({ title: "Download Failed", variant: "destructive" });
+        } catch (err: any) {
+            // The error arrives as a blob because the request asks for one
+            const body = await err?.response?.data?.text?.().catch(() => "");
+            let description: string | undefined;
+            try { description = JSON.parse(body).message; } catch { /* no details */ }
+            toast({ title: "Download Failed", description, variant: "destructive" });
         }
     };
 
@@ -290,9 +294,9 @@ export default function BackupSettings() {
             {/* ───── Header + Instant Backup ───── */}
             <div className="flex items-center justify-between">
                 <div>
-                    <h2 className="text-xl font-semibold">Database Backup</h2>
+                    <h2 className="text-xl font-semibold">Company Data Backup</h2>
                     <p className="text-sm text-muted-foreground mt-1">
-                        Create instant backups or configure automatic scheduled backups
+                        Back up your company's data now or on a schedule. Passwords and uploaded files are not included.
                     </p>
                 </div>
                 <div className="flex gap-2">
@@ -319,7 +323,7 @@ export default function BackupSettings() {
                             <CardTitle className="text-base flex items-center gap-2">
                                 <Clock className="h-4 w-4" /> Scheduled Backup
                             </CardTitle>
-                            <CardDescription>Automatically back up your database at regular intervals</CardDescription>
+                            <CardDescription>Automatically back up your company's data at regular intervals</CardDescription>
                         </div>
                         <div className="flex items-center gap-2">
                             <Label htmlFor="schedule-enabled" className="text-sm">Enable</Label>
