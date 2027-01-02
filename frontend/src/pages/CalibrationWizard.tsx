@@ -60,6 +60,7 @@ import { format, addMonths, parseISO } from "date-fns";
 import { cn, getRoleName } from "@/lib/utils";
 import { computeNextDueDate, parseFrequencyMonths } from "@/lib/dateUtils";
 import { getStatusVerdict } from "@/lib/statusVerdict";
+import { canvasRowStatus, isBlankReading, summarizeVerdict, type CalibrationVerdict, type VerdictSummary } from "@/lib/verdictSummary";
 import { tableHasJudgementColumn, isReferenceOnlyTable } from "@/lib/formulaEngine";
 
 const STEPS = [
@@ -650,6 +651,11 @@ export default function CalibrationWizard() {
   };
 
   // Helper: extract standardized CalibrationPoint array from Canvas layout blocks for fallback & consistency
+  const toReading = (value: any): number | undefined => {
+    const n = isBlankReading(value) ? NaN : parseFloat(String(value));
+    return Number.isNaN(n) ? undefined : n;
+  };
+
   const syncCalPointsFromCanvas = (blocks: any[]): CalibrationPoint[] => {
     const allTables = getAllCanvasTables(blocks);
     const synced: CalibrationPoint[] = [];
@@ -657,16 +663,16 @@ export default function CalibrationWizard() {
       if (Array.isArray(tbl.rows)) {
         tbl.rows.forEach((r: any, rIdx: number) => {
           if (!r.is_merged && !r.isMerged) {
-            const rawStatus = String(r.status || r.judgement || r.result || r.verdict || "PASS").trim().toUpperCase();
+            const rawStatus = String(r.status || r.judgement || r.result || r.verdict || "").trim().toUpperCase();
             synced.push({
               point_number: r.point_number ?? (synced.length + 1),
               description: r.description || r.specification || r.required_dimension || `Point ${synced.length + 1}`,
               nominal: typeof r.nominal === "number" ? r.nominal : parseFloat(String(r.nominal ?? r.nominal_value ?? 0)) || 0,
               unit: r.unit || tbl.unit || calUnit || "mm",
               tolerance: typeof r.tolerance === "number" ? r.tolerance : parseFloat(String(r.tolerance ?? tbl.tolerance ?? 0.02)) || 0.02,
-              ascending_reading: typeof r.reading === "number" ? r.reading : parseFloat(String(r.reading ?? r.ascending_reading ?? r.actual ?? r.t1 ?? 0)) || 0,
+              ascending_reading: toReading(r.reading ?? r.ascending_reading ?? r.actual ?? r.t1),
               error: r.error !== undefined ? (typeof r.error === "number" ? r.error : parseFloat(String(r.error)) || 0) : undefined,
-              status: rawStatus === "FAIL" || rawStatus === "REJECT" || rawStatus === "NG" ? "FAIL" : "PASS",
+              status: rawStatus === "FAIL" || rawStatus === "REJECT" || rawStatus === "NG" || rawStatus === "NOT OK" ? "FAIL" : isBlankReading(rawStatus) ? undefined : "PASS",
             });
           }
         });
@@ -976,8 +982,8 @@ export default function CalibrationWizard() {
   const [uncertainty, setUncertainty] = useState("");
   const [verdict, setVerdict] = useState<"PASS" | "FAIL" | "CONDITIONAL">("PASS");
   const [isVerdictManuallyOverridden, setIsVerdictManuallyOverridden] = useState<boolean>(false);
-  const [autoVerdict, setAutoVerdict] = useState<"PASS" | "FAIL" | "CONDITIONAL">("PASS");
-  const [verdictStats, setVerdictStats] = useState<{ total: number; pass: number; fail: number; conditional: number }>({ total: 0, pass: 0, fail: 0, conditional: 0 });
+  const [autoVerdict, setAutoVerdict] = useState<CalibrationVerdict | null>(null); // null = nothing measured yet
+  const [verdictStats, setVerdictStats] = useState<VerdictSummary>(() => summarizeVerdict([]));
   const [remarks, setRemarks] = useState("");
   const [calibratedBy, setCalibratedBy] = useState("");
   const [calibratedByDesignation, setCalibratedByDesignation] = useState("");
@@ -1171,12 +1177,13 @@ export default function CalibrationWizard() {
           point_number: spec.point_number || idx + 1,
           description: spec.description || spec.required_dimension || `Point ${idx + 1}`,
           nominal: spec.nominal !== undefined ? Number(spec.nominal) : 0,
-          ascending_reading: spec.ascending_reading !== undefined ? Number(spec.ascending_reading) : (spec.nominal !== undefined ? Number(spec.nominal) : 0),
-          descending_reading: spec.descending_reading !== undefined ? Number(spec.descending_reading) : undefined,
-          error: spec.error !== undefined ? Number(spec.error) : 0,
+          // Readings are measured, never prefilled from the specification
+          ascending_reading: undefined,
+          descending_reading: undefined,
+          error: undefined,
           unit: spec.unit || calUnit || "mm",
           tolerance: spec.tolerance !== undefined ? Number(spec.tolerance) : calTolerance,
-          status: spec.status || "PASS",
+          status: undefined,
           customFields: spec.customFields || {},
         }));
         setCalPoints(mergedPoints);
@@ -2069,6 +2076,9 @@ export default function CalibrationWizard() {
       const hasDescending = typeMatch?.columns?.some((c: any) => c.key === "descending_reading") || false;
 
       const fixedPoints = cal.calibration_points.map((pt: any, idx: number) => {
+        if (isBlankReading(pt.ascending_reading)) {
+          return { ...pt, point_number: pt.point_number || idx + 1, description: pt.description || `Point ${idx + 1}`, error: undefined, status: undefined };
+        }
         const rowTol = pt.tolerance !== undefined && pt.tolerance > 0 ? pt.tolerance : loadedTol;
         let error = pt.error !== undefined ? Number(pt.error) : 0;
         if (pt.ascending_reading !== undefined && pt.nominal !== undefined) {
@@ -2085,7 +2095,7 @@ export default function CalibrationWizard() {
           description: pt.description || `Point ${idx + 1}`,
           error,
           tolerance: rowTol,
-          status: pt.status || (rowTol > 0 ? (Math.abs(error) <= rowTol ? "PASS" : "FAIL") : "PASS")
+          status: pt.status || (rowTol > 0 ? (Math.abs(error) <= rowTol ? "PASS" : "FAIL") : undefined)
         };
       });
       setCalPoints(fixedPoints);
@@ -2363,12 +2373,13 @@ export default function CalibrationWizard() {
         point_number: s.point_number || idx + 1,
         description: s.description || s.required_dimension || `Point ${idx + 1}`,
         nominal: s.nominal !== undefined ? Number(s.nominal) : 0,
-        ascending_reading: s.ascending_reading !== undefined ? Number(s.ascending_reading) : (s.nominal !== undefined ? Number(s.nominal) : 0),
-        descending_reading: s.descending_reading !== undefined ? Number(s.descending_reading) : undefined,
-        error: s.error !== undefined ? Number(s.error) : 0,
+        // Readings are measured, never prefilled from the specification
+        ascending_reading: undefined,
+        descending_reading: undefined,
+        error: undefined,
         unit: s.unit || tpl.default_unit || calUnit || "mm",
         tolerance: s.tolerance !== undefined ? Number(s.tolerance) : (tpl.default_tolerance !== undefined ? Number(tpl.default_tolerance) : calTolerance),
-        status: s.status || "PASS",
+        status: undefined,
         customFields: s.customFields || {},
       }));
       setCalPoints(initialPoints);
@@ -2377,12 +2388,13 @@ export default function CalibrationWizard() {
         point_number: pt.point_number || idx + 1,
         description: pt.description || `Point ${idx + 1}`,
         nominal: pt.nominal !== undefined ? Number(pt.nominal) : 0,
-        ascending_reading: pt.ascending_reading !== undefined ? Number(pt.ascending_reading) : (pt.nominal !== undefined ? Number(pt.nominal) : 0),
-        descending_reading: pt.descending_reading !== undefined ? Number(pt.descending_reading) : undefined,
-        error: pt.error !== undefined ? Number(pt.error) : 0,
+        // Readings are measured, never prefilled from the template
+        ascending_reading: undefined,
+        descending_reading: undefined,
+        error: undefined,
         unit: pt.unit || tpl.default_unit || calUnit || "mm",
         tolerance: pt.tolerance !== undefined ? Number(pt.tolerance) : (tpl.default_tolerance !== undefined ? Number(tpl.default_tolerance) : calTolerance),
-        status: pt.status || "PASS",
+        status: undefined,
         customFields: pt.customFields || {},
       }));
       setCalPoints(initialPoints);
@@ -3188,88 +3200,31 @@ export default function CalibrationWizard() {
     setPendingInstrumentForDraft(null);
   };
 
+  const summarizeReadings = (blocks: any[]): VerdictSummary => {
+    let statuses: any[];
+    if (wizardIsCanvas && blocks.length > 0) {
+      const nonRefTables = getAllCanvasTables(blocks).filter((tbl) => !isReferenceOnlyTable(tbl));
+      const judgementTables = nonRefTables.filter((tbl) => tableHasJudgementColumn(tbl));
+      const hasJudgement = judgementTables.length > 0;
+      statuses = (hasJudgement ? judgementTables : nonRefTables)
+        .flatMap((tbl) => (Array.isArray(tbl.rows) ? tbl.rows : []))
+        .filter((r: any) => !r.is_merged && !r.isMerged)
+        .map((r: any) => canvasRowStatus(r, hasJudgement));
+    } else {
+      statuses = calPoints.map((p) => (isBlankReading(p.ascending_reading) ? undefined : p.status));
+    }
+    return summarizeVerdict(statuses);
+  };
+
   // Auto-determine verdict from points or canvas blocks with full telemetry
   useEffect(() => {
-    let computed: "PASS" | "FAIL" | "CONDITIONAL" = "PASS";
-    let totalPts = 0;
-    let passPts = 0;
-    let failPts = 0;
-    let condPts = 0;
-
-    if (wizardIsCanvas && wizardLayoutBlocks.length > 0) {
-      const allTables = getAllCanvasTables(wizardLayoutBlocks);
-      const nonRefTables = allTables.filter((tbl) => !isReferenceOnlyTable(tbl));
-      const judgementTables = nonRefTables.filter((tbl) => tableHasJudgementColumn(tbl));
-      const tablesToEvaluate = judgementTables.length > 0 ? judgementTables : nonRefTables;
-
-      const nonMergedRows: any[] = [];
-      tablesToEvaluate.forEach((tbl) => {
-        if (Array.isArray(tbl.rows)) {
-          tbl.rows.forEach((r: any) => {
-            if (!r.is_merged && !r.isMerged) {
-              nonMergedRows.push(r);
-            }
-          });
-        }
-      });
-
-      if (nonMergedRows.length > 0) {
-        nonMergedRows.forEach((r) => {
-          const rawStatus = String(
-            r.status || r.judgement || r.result || r.verdict || r.decision || r.acceptance || ""
-          ).trim().toUpperCase();
-          const normalizedStatus = getStatusVerdict(rawStatus);
-
-          if (normalizedStatus === "fail") {
-            failPts++;
-            totalPts++;
-          } else if (rawStatus === "CONDITIONAL" || rawStatus === "HOLD" || rawStatus === "DERATED") {
-            condPts++;
-            totalPts++;
-          } else if (normalizedStatus === "pass" || rawStatus === "ACCEPTED") {
-            passPts++;
-            totalPts++;
-          } else if (judgementTables.length === 0 && typeof r.reading === "number" && typeof r.nominal === "number") {
-            // Fallback numeric tolerance check only when no Judgement column exists anywhere on the canvas
-            const tol = typeof r.tolerance === "number" ? r.tolerance : 0;
-            const dev = Math.abs(r.reading - r.nominal);
-            totalPts++;
-            if (tol > 0 && dev > tol) {
-              failPts++;
-            } else {
-              passPts++;
-            }
-          }
-        });
-
-        if (failPts > 0) {
-          computed = "FAIL";
-        } else if (condPts > 0) {
-          computed = "CONDITIONAL";
-        } else if (passPts > 0) {
-          computed = "PASS";
-        }
-      }
-    } else if (calPoints.length > 0) {
-      totalPts = calPoints.length;
-      calPoints.forEach((p) => {
-        const st = String(p.status || "").trim().toUpperCase();
-        if (st === "FAIL" || st === "REJECT") failPts++;
-        else if (st === "CONDITIONAL") condPts++;
-        else passPts++;
-      });
-
-      if (failPts > 0) computed = "FAIL";
-      else if (condPts > 0) computed = "CONDITIONAL";
-      else computed = "PASS";
-    }
-
-    setAutoVerdict(computed);
-    setVerdictStats({ total: totalPts, pass: passPts, fail: failPts, conditional: condPts });
+    const summary = summarizeReadings(wizardLayoutBlocks);
+    setAutoVerdict(summary.verdict);
+    setVerdictStats(summary);
 
     // Only auto-update verdict if user has not manually overridden it
-    if (!isVerdictManuallyOverridden) {
-      setVerdict(computed);
+    if (!isVerdictManuallyOverridden && summary.verdict) {
+      setVerdict(summary.verdict);
     }
   }, [wizardIsCanvas, wizardLayoutBlocks, calPoints, calTolerance, isVerdictManuallyOverridden]);
 
@@ -3318,6 +3273,11 @@ export default function CalibrationWizard() {
     };
   };
 
+  const noVerdictMessage = () =>
+    !wizardIsCanvas && calPoints.some((p) => !isBlankReading(p.ascending_reading))
+      ? "Enter a tolerance so the readings can be judged."
+      : "No readings have been entered. Enter at least one measured reading to continue.";
+
   const handleNextStep = () => {
     // When leaving Step 2 (Reference Standard) to Step 3
     if (step === 1) {
@@ -3338,6 +3298,7 @@ export default function CalibrationWizard() {
     }
 
     // When leaving Step 3 (Calibration Data) to Step 4
+    let blocks = wizardLayoutBlocks;
     if (step === 2 && wizardIsCanvas && wizardLayoutBlocks.length > 0) {
       const evaluated = evaluateAllCanvasBlocks(wizardLayoutBlocks, { forceFull: true });
       setWizardLayoutBlocks(evaluated);
@@ -3345,6 +3306,11 @@ export default function CalibrationWizard() {
       if (synced.length > 0) {
         setCalPoints(synced);
       }
+      blocks = evaluated;
+    }
+    if (step === 2 && !summarizeReadings(blocks).verdict) {
+      toast.error(noVerdictMessage());
+      return;
     }
 
     setStep(step + 1);
@@ -3398,12 +3364,17 @@ export default function CalibrationWizard() {
       toast.error("Cannot proceed: Reference Standard validity has expired!");
       return;
     }
+    if (!autoVerdict) {
+      toast.error(noVerdictMessage());
+      return;
+    }
     // Ignore repeat calls (double-click, popup option clicked during close animation, etc.)
     if (saveInProgressRef.current) return;
     saveInProgressRef.current = true;
     setSaving(true);
     try {
-      let pointsToSave = calPoints;
+      // The default tolerance applies to points without their own; the server needs it to judge them
+      let pointsToSave = calPoints.map((p) => (Number(p.tolerance) > 0 ? p : { ...p, tolerance: calTolerance }));
       if (wizardIsCanvas && wizardLayoutBlocks.length > 0) {
         const synced = syncCalPointsFromCanvas(wizardLayoutBlocks);
         if (synced.length > 0) {
@@ -7270,15 +7241,15 @@ export default function CalibrationWizard() {
                       <button
                         type="button"
                         onClick={() => {
-                          setVerdict(autoVerdict);
+                          if (autoVerdict) setVerdict(autoVerdict);
                           setIsVerdictManuallyOverridden(false);
-                          toast.info(`Verdict reset to auto-evaluated (${autoVerdict})`);
+                          toast.info(`Verdict reset to auto-evaluated (${autoVerdict ?? "no readings"})`);
                         }}
                         className="text-[11px] text-primary hover:text-primary/80 hover:underline flex items-center gap-1 font-semibold cursor-pointer transition-colors"
                         title="Reset to automatically calculated verdict based on calibration test points"
                       >
                         <RotateCcw className="w-3 h-3" />
-                        Reset to Auto ({autoVerdict})
+                        Reset to Auto ({autoVerdict ?? "no readings"})
                       </button>
                     )}
                   </div>
@@ -7394,6 +7365,12 @@ export default function CalibrationWizard() {
                         <>
                           <span>&bull;</span>
                           <span className="text-amber-600 dark:text-amber-400 font-semibold">{verdictStats.conditional} conditional</span>
+                        </>
+                      )}
+                      {verdictStats.blank > 0 && (
+                        <>
+                          <span>&bull;</span>
+                          <span className="font-semibold">{verdictStats.blank} not measured</span>
                         </>
                       )}
                       <span>out of {verdictStats.total} test points</span>

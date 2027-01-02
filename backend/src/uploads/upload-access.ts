@@ -4,18 +4,18 @@ import { User } from '../users/user.entity';
 /** Every place that stores a path under /uploads, with the company that owns it. */
 const FILE_OWNERS_SQL = `
   SELECT 1 FROM (
-    SELECT "companyId" FROM instruments WHERE certificate_file = $1
-    UNION ALL SELECT "companyId" FROM calibrations WHERE certificate_file = $1
-    UNION ALL SELECT i."companyId" FROM calibration_history h
+    SELECT "companyId"::text FROM instruments WHERE certificate_file = $1
+    UNION ALL SELECT "companyId"::text FROM calibrations WHERE certificate_file = $1
+    UNION ALL SELECT i."companyId"::text FROM calibration_history h
       JOIN instruments i ON i.id = h.instrument_id WHERE h.certificate_file = $1
-    UNION ALL SELECT "companyId" FROM gauge_diagrams WHERE file_path = $1
-    UNION ALL SELECT "companyId" FROM gauge_diagram_history WHERE file_path = $1
-    UNION ALL SELECT "companyId" FROM calibration_procedures WHERE file_path = $1
-    UNION ALL SELECT "companyId" FROM calibration_procedure_history WHERE file_path = $1
-    UNION ALL SELECT "companyId" FROM standards WHERE file_path = $1
-    UNION ALL SELECT "companyId" FROM standard_history WHERE file_path = $1
-    UNION ALL SELECT "companyId" FROM work_instructions WHERE file_path = $1
-    UNION ALL SELECT "companyId" FROM work_instruction_history WHERE file_path = $1
+    UNION ALL SELECT "companyId"::text FROM gauge_diagrams WHERE file_path = $1
+    UNION ALL SELECT "companyId"::text FROM gauge_diagram_history WHERE file_path = $1
+    UNION ALL SELECT "companyId"::text FROM calibration_procedures WHERE file_path = $1
+    UNION ALL SELECT "companyId"::text FROM calibration_procedure_history WHERE file_path = $1
+    UNION ALL SELECT "companyId"::text FROM standards WHERE file_path = $1
+    UNION ALL SELECT "companyId"::text FROM standard_history WHERE file_path = $1
+    UNION ALL SELECT "companyId"::text FROM work_instructions WHERE file_path = $1
+    UNION ALL SELECT "companyId"::text FROM work_instruction_history WHERE file_path = $1
   ) owners
   WHERE owners."companyId" = $2
   LIMIT 1`;

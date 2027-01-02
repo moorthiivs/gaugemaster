@@ -1,3 +1,4 @@
+import { isBlankReading } from "@/lib/verdictSummary";
 import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -201,10 +202,12 @@ export function CalibrationDataGrid({
       const copy = { ...pt };
       const nom = parseNum(copy.nominal);
       const asc = parseNum(copy.ascending_reading);
-      const desc = copy.descending_reading !== undefined ? parseNum(copy.descending_reading) : undefined;
+      const desc = !isBlankReading(copy.descending_reading) ? parseNum(copy.descending_reading) : undefined;
 
       const errConfig = standardColumnConfigs["error"];
-      if (errConfig?.type === "formula" && errConfig.customFormula?.trim()) {
+      if (isBlankReading(copy.ascending_reading)) {
+        copy.error = undefined;
+      } else if (errConfig?.type === "formula" && errConfig.customFormula?.trim()) {
         const accVal = acceptanceCriteria?.enabled ? (acceptanceCriteria.value ?? 0) : 0;
         const activeOrder = getActiveColumnOrder();
         const calcVal = evaluateFormulaValue(errConfig, copy, hasDescending, customColumns, activeOrder, tolerance, accVal);
@@ -427,9 +430,9 @@ export function CalibrationDataGrid({
       point_number: points.length + 1,
       description: "",
       nominal: 0,
-      ascending_reading: 0,
-      descending_reading: hasDescending ? 0 : undefined,
-      error: 0,
+      ascending_reading: undefined,
+      descending_reading: undefined,
+      error: undefined,
       unit,
       tolerance: tolerance > 0 ? tolerance : 0,
       status: undefined,
@@ -470,6 +473,9 @@ export function CalibrationDataGrid({
     currentColumns: CustomColumn[] = customColumns,
     currentOrder: string[] = activeOrder
   ): "PASS" | "FAIL" | undefined => {
+    // A point without a reading has no judgement
+    if (isBlankReading(pt.ascending_reading)) return undefined;
+
     const rowTol = pt.tolerance !== undefined && pt.tolerance !== null && pt.tolerance > 0
       ? parseNum(pt.tolerance)
       : parseNum(currentTol);
@@ -515,9 +521,9 @@ export function CalibrationDataGrid({
     }
 
     if (rowTol > 0 && errVal !== undefined) {
-      return Math.abs(errVal) <= rowTol ? "PASS" : "FAIL";
+      return Math.abs(errVal) <= rowTol + 1e-9 ? "PASS" : "FAIL";
     }
-    return "PASS";
+    return undefined; // no tolerance to judge against
   };
 
   const updatePoint = (index: number, field: string, value: any) => {
@@ -532,11 +538,13 @@ export function CalibrationDataGrid({
 
     const nom = parseNum(pt.nominal);
     const asc = parseNum(pt.ascending_reading);
-    const desc = pt.descending_reading !== undefined ? parseNum(pt.descending_reading) : undefined;
+    const desc = !isBlankReading(pt.descending_reading) ? parseNum(pt.descending_reading) : undefined;
 
     // Auto-calculate error
     const errConfig = standardColumnConfigs["error"];
-    if (errConfig?.type === "formula" && errConfig.customFormula?.trim()) {
+    if (isBlankReading(pt.ascending_reading)) {
+      pt.error = undefined;
+    } else if (errConfig?.type === "formula" && errConfig.customFormula?.trim()) {
        const accVal = acceptanceCriteria?.enabled ? (acceptanceCriteria.value ?? 0) : 0;
        const activeOrder = getActiveColumnOrder();
        const calcVal = evaluateFormulaValue(errConfig, pt, hasDescending, customColumns, activeOrder, tolerance, accVal);
@@ -585,6 +593,8 @@ export function CalibrationDataGrid({
 
 
 
+  const isReadingField = (field: string) => field === "ascending_reading" || field === "descending_reading";
+
   const handleInputChange = (index: number, field: string, text: string) => {
     const key = `${index}_${field}`;
     setRawInputs((prev) => ({ ...prev, [key]: text }));
@@ -595,6 +605,10 @@ export function CalibrationDataGrid({
       // Allow empty / partial inputs (e.g. "-", ".", "-0.") without saving 0
       // Only commit a real number when it's actually parseable
       const trimmed = text.trim();
+      if (trimmed === "" && isReadingField(field)) {
+        updatePoint(index, field, undefined); // cleared: the point is no longer measured
+        return;
+      }
       if (trimmed === "" || trimmed === "-" || trimmed === "." || trimmed === "-.") {
         // Don't overwrite the saved value while the user is mid-edit
         return;
@@ -630,7 +644,7 @@ export function CalibrationDataGrid({
     const trimmed = text.trim();
     if (trimmed === "" || trimmed === "-" || trimmed === ".") {
       // Reset to the actual saved value on blur if user left it invalid
-      const savedVal = (points[field as any] as any) ?? 0;
+      const savedVal = (points[index] as any)?.[field] ?? (isReadingField(field) ? "" : 0);
       setRawInputs((prev) => ({ ...prev, [key]: String(savedVal) }));
       return;
     }
@@ -666,9 +680,9 @@ export function CalibrationDataGrid({
         point_number: points.length + i + 1,
         description: "",
         nominal: 0,
-        ascending_reading: 0,
-        descending_reading: hasDescending ? 0 : undefined,
-        error: 0,
+        ascending_reading: undefined,
+        descending_reading: undefined,
+        error: undefined,
         unit,
         tolerance: tolerance > 0 ? tolerance : 0,
         status: undefined,
@@ -1162,14 +1176,7 @@ export function CalibrationDataGrid({
                 onToleranceChange(newTol);
 
                 const updated = points.map((pt) => {
-                  const ptTol = pt.tolerance !== undefined && pt.tolerance > 0 ? pt.tolerance : newTol;
-                  const newPt = { ...pt };
-                  if (ptTol > 0) {
-                    newPt.status = Math.abs(newPt.error) <= ptTol ? "PASS" : "FAIL";
-                  } else {
-                    newPt.status = undefined;
-                  }
-                  return newPt;
+                  return { ...pt, status: computePointStatus(pt, statusRuleType, statusFormula, newTol) };
                 });
                 onPointsChange(updated);
               }}
@@ -2656,14 +2663,7 @@ export function CalibrationDataGrid({
                   onToleranceChange(newTol);
 
                   const updated = points.map((pt) => {
-                    const ptTol = pt.tolerance !== undefined && pt.tolerance > 0 ? pt.tolerance : newTol;
-                    const newPt = { ...pt };
-                    if (ptTol > 0) {
-                      newPt.status = Math.abs(newPt.error) <= ptTol ? "PASS" : "FAIL";
-                    } else {
-                      newPt.status = undefined;
-                    }
-                    return newPt;
+                    return { ...pt, status: computePointStatus(pt, statusRuleType, statusFormula, newTol) };
                   });
                   onPointsChange(updated);
                 }}

@@ -9,9 +9,10 @@ export interface CalibrationPoint {
   description?: string;
   required_dimension?: number | string;
   nominal: number;
-  ascending_reading: number;
+  /** Undefined until a reading is entered. */
+  ascending_reading?: number;
   descending_reading?: number;
-  error: number;
+  error?: number;
   unit: string;
   tolerance?: number;
   status?: "PASS" | "FAIL";

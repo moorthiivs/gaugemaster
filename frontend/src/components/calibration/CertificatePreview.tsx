@@ -1,3 +1,4 @@
+import { isBlankReading } from "@/lib/verdictSummary";
 import { useState, useEffect, useRef, useMemo } from "react";
 import { CalibrationRecord } from "@/types/calibration";
 import { format } from "date-fns";
@@ -1517,23 +1518,19 @@ export function CertificatePreview({
                   if (k === "ascending_reading")
                     return (
                       <td key={k} className={`border-r border-black ${isCompact ? "py-0.5 px-1" : "p-1"}`}>
-                        {parseFloat(
-                          Number(pt.ascending_reading ?? 0).toFixed(4),
-                        )}
+                        {isBlankReading(pt.ascending_reading) ? "-" : parseFloat(Number(pt.ascending_reading).toFixed(4))}
                       </td>
                     );
                   if (k === "descending_reading")
                     return (
                       <td key={k} className={`border-r border-black ${isCompact ? "py-0.5 px-1" : "p-1"}`}>
-                        {parseFloat(
-                          Number(pt.descending_reading ?? 0).toFixed(4),
-                        )}
+                        {isBlankReading(pt.descending_reading) ? "-" : parseFloat(Number(pt.descending_reading).toFixed(4))}
                       </td>
                     );
                   if (k === "error")
                     return (
                       <td key={k} className={`border-r border-black ${isCompact ? "py-0.5 px-1" : "p-1"}`}>
-                        {parseFloat(Number(pt.error ?? 0).toFixed(4))}
+                        {isBlankReading(pt.error) ? "-" : parseFloat(Number(pt.error).toFixed(4))}
                       </td>
                     );
                   const obj = pt.customFields?.[k];
