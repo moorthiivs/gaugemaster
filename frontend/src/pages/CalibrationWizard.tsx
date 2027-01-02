@@ -27,7 +27,16 @@ import { getEffectiveTableOrientation } from "@/lib/tableLayoutOptimizer";
 import { computeHeaderGroups, computeMatrix2DGrid, normalizeMatrixCell, getMatrixTotalCols } from "@/lib/matrixTableUtils";
 import { evaluateCanvasRowFormulas, evaluateAllCanvasBlocks, ensureTableKeys, buildGlobalTablesContext } from "@/lib/formulaEngine";
 import { parseSpecification } from "@/lib/specificationParser";
-import { autoFillColumns, fillBlankSpecLimitsInBlocks, getSpecLimitKind, isRowToleranceColumn, syncSpecLimits } from "@/lib/specLimitAutoFill";
+import {
+  autoFillColumns,
+  fillBlankSpecLimitsInBlocks,
+  findSpecLimitMismatches,
+  getSpecLimitKind,
+  isRowToleranceColumn,
+  mismatchRowNames,
+  syncSpecLimits,
+} from "@/lib/specLimitAutoFill";
+import { LimitMismatchButton, markLimitMismatch } from "@/components/calibration/SpecLimitMismatch";
 import { CANVAS_PRESETS, CanvasTemplatePreset } from "@/data/canvasPresets";
 import { getInstrument } from "@/lib/instrumentActions";
 import { formatNominalDisplay } from "@/components/calibration/CanvasTemplateEditor";
@@ -3913,6 +3922,12 @@ export default function CalibrationWizard() {
 
   const renderWizardTableGrid = (tbl: any, bIdx: number, isSplit: boolean = false, cIdx: number = 0) => {
     const effOrientation = getEffectiveTableOrientation(tbl);
+    // Rows whose MinTol / MaxTol do not match their specification are shown in yellow
+    const limitMismatches = findSpecLimitMismatches(tbl, wizardDecimalPlaces || 3);
+    const tableKey = `${bIdx}-${isSplit ? cIdx : "main"}`;
+    const mismatchButton = Object.keys(limitMismatches).length > 0 && (
+      <LimitMismatchButton compact rowNames={mismatchRowNames(tbl, limitMismatches)} tableKey={tableKey} />
+    );
     if (effOrientation === "horizontal") {
       const displayCols = tbl.columns.filter((c: any) => c.id !== "point_number" && c.id !== "sl_no" && c.id !== "sino");
       const dec = tbl.decimal_places !== undefined ? tbl.decimal_places : 3;
@@ -3990,6 +4005,7 @@ export default function CalibrationWizard() {
                   </div>
                 </PopoverContent>
               </Popover>
+              {mismatchButton}
               <span className="text-[10px] text-muted-foreground font-mono">
                 Unit: {tbl.unit || "mm"} • Tol: ±{tbl.tolerance ?? "0.005"}
               </span>
@@ -4011,7 +4027,7 @@ export default function CalibrationWizard() {
                     <th
                       key={rIdx}
                       style={{ width: dataColWidthVal, minWidth: dataColWidthVal }}
-                      className="py-1 px-1 font-bold text-foreground text-center"
+                      className={`py-1 px-1 font-bold text-foreground text-center ${limitMismatches[rIdx] ? "bg-yellow-100 dark:bg-yellow-900/50" : ""}`}
                     >
                       <div className="flex items-center justify-center gap-0.5">
                         <span>{r.point_number ?? (rIdx + 1)}</span>
@@ -4083,7 +4099,7 @@ export default function CalibrationWizard() {
                             /judg|verdict/i.test(col.label) &&
                             !/tol|reading|trial|nominal|dimension/i.test(col.label)));
 
-                      return tbl.rows.map((row: any, rIdx: number) => {
+                      return tbl.rows.map((row: any, rIdx: number) => markLimitMismatch((() => {
                         const colDec = col.decimal_places ?? col.decimalPrecision ?? tbl.decimal_places ?? 3;
                         const cellFormula = row.cellFormulas?.[col.id];
                         const hasCellFormula = typeof cellFormula === "string" && cellFormula.trim().length > 0;
@@ -4327,7 +4343,7 @@ export default function CalibrationWizard() {
                           {row[col.id] !== undefined && row[col.id] !== null ? String(row[col.id]) : "-"}
                         </td>
                       );
-                    });
+                    })(), limitMismatches[rIdx], col.id, tableKey));
                   })()}
                   </tr>
                 ))}
@@ -4436,6 +4452,7 @@ export default function CalibrationWizard() {
                 </div>
               </PopoverContent>
             </Popover>
+            {mismatchButton}
             <span className="text-[10px] text-muted-foreground font-mono">
               Unit: {tbl.unit || "mm"} • Tol: ±{tbl.tolerance ?? "0.02"}
             </span>
@@ -4570,7 +4587,7 @@ export default function CalibrationWizard() {
 
                 return (
                   <tr key={rIdx} className="divide-x hover:bg-muted/20">
-                  {tbl.columns.map((col: any, colIdx: number) => {
+                  {tbl.columns.map((col: any, colIdx: number) => markLimitMismatch((() => {
                     if (coveredCells.has(`${rIdx}_${col.id}`)) {
                       return null;
                     }
@@ -5174,8 +5191,8 @@ export default function CalibrationWizard() {
                     }
 
                     return <td key={col.id} className="py-0.5 px-1 text-[11px]">{row[col.id] !== undefined && row[col.id] !== null ? String(row[col.id]) : "-"}</td>;
-                  })}
-                  <td className="p-0.5 text-center">
+                  })(), limitMismatches[rIdx], col.id, tableKey))}
+                  <td className={`p-0.5 text-center ${limitMismatches[rIdx] ? "bg-yellow-100 dark:bg-yellow-900/50" : ""}`}>
                     <Button
                       type="button"
                       variant="ghost"

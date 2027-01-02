@@ -243,3 +243,13 @@ test("names the mismatched rows by the number shown in the table", () => {
   assert.equal(named(0, 1, 2, 3, 4, 5, 6), "rows 11, 12, 13, 14 and 3 more");
   assert.equal(mismatchRowNames({ rows: [{}, {}] }, { 1: {} }), "row 2");
 });
+
+test("a different decimals setting does not turn filled limits into mismatches", () => {
+  for (const [filledWith, checkedWith] of [[3, 4], [4, 3], [2, 4], [4, 2]]) {
+    for (const specification of ["50±0.0005", "50-0.05/+0.2", "35.0355±0.00025"]) {
+      const table = switchTable(true, [{ specification }]);
+      fillBlankSpecLimitsInBlocks([table], filledWith);
+      assert.deepEqual(findSpecLimitMismatches(table, checkedWith), {}, `${specification}, ${filledWith} then ${checkedWith}`);
+    }
+  }
+});
