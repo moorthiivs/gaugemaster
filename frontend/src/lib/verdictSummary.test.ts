@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert";
-import { isBlankReading, summarizeVerdict, canvasRowStatus } from "./verdictSummary";
+import { isBlankReading, pointStatusLabel, summarizeVerdict, canvasRowStatus } from "./verdictSummary";
 
 describe("Verdict shown in the wizard", () => {
   it("has no verdict when nothing was measured", () => {
@@ -23,6 +23,13 @@ describe("Verdict shown in the wizard", () => {
 
   it("a zero is a reading; empty text and a dash are not", () => {
     assert.deepStrictEqual([0, "0", undefined, null, "", " - ", NaN].map(isBlankReading), [false, false, true, true, true, true, true]);
+  });
+
+  it("says Not measured only when there is no reading", () => {
+    assert.strictEqual(pointStatusLabel("-", false), "Not measured");
+    assert.strictEqual(pointStatusLabel(undefined, false), "Not measured");
+    assert.strictEqual(pointStatusLabel("-", true), "-");
+    assert.strictEqual(pointStatusLabel("PASS", true), "PASS");
   });
 
   it("judges a table row by its status, or by tolerance when there is no judgement column", () => {

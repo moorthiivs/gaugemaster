@@ -25,7 +25,7 @@ import { CalibrationTemplate } from "@/types/template";
 import { getCoveredCells } from "@/lib/tableSpanUtils";
 import { getEffectiveTableOrientation } from "@/lib/tableLayoutOptimizer";
 import { computeHeaderGroups, computeMatrix2DGrid, normalizeMatrixCell, getMatrixTotalCols } from "@/lib/matrixTableUtils";
-import { evaluateCanvasRowFormulas, evaluateAllCanvasBlocks, ensureTableKeys, buildGlobalTablesContext } from "@/lib/formulaEngine";
+import { evaluateCanvasRowFormulas, evaluateAllCanvasBlocks, ensureTableKeys, buildGlobalTablesContext, buildRowContext } from "@/lib/formulaEngine";
 import { parseSpecification } from "@/lib/specificationParser";
 import {
   autoFillColumns,
@@ -60,7 +60,7 @@ import { format, addMonths, parseISO } from "date-fns";
 import { cn, getRoleName } from "@/lib/utils";
 import { computeNextDueDate, parseFrequencyMonths } from "@/lib/dateUtils";
 import { getStatusVerdict } from "@/lib/statusVerdict";
-import { canvasRowStatus, isBlankReading, summarizeVerdict, type CalibrationVerdict, type VerdictSummary } from "@/lib/verdictSummary";
+import { canvasRowStatus, isBlankReading, pointStatusLabel, summarizeVerdict, type CalibrationVerdict, type VerdictSummary } from "@/lib/verdictSummary";
 import { tableHasJudgementColumn, isReferenceOnlyTable } from "@/lib/formulaEngine";
 
 const STEPS = [
@@ -90,6 +90,9 @@ const toLocalYyyyMmDd = (d?: string | Date | null): string => {
 };
 
 export { getStatusVerdict };
+
+const judgementLabel = (value: any, row: any, columns: any[]): string =>
+  isBlankReading(value) ? pointStatusLabel(value, buildRowContext(row, columns).hasReading) : String(value);
 
 const formatDisplayDate = (d?: string | Date | null, pattern: string = "dd-MMM-yyyy"): string => {
   if (!d) return "-";
@@ -4104,7 +4107,7 @@ export default function CalibrationWizard() {
                                           : "border-border text-muted-foreground bg-muted"
                                     }`}
                                   >
-                                    {val !== undefined && val !== null && val !== "" ? String(val) : "-"}
+                                    {judgementLabel(val, row, tbl.columns)}
                                   </Badge>
                                 ) : (
                                   <span>{val !== undefined && val !== null && val !== "" ? String(val) : "-"}</span>
@@ -4202,7 +4205,7 @@ export default function CalibrationWizard() {
                                       : "border-border text-muted-foreground bg-muted"
                                 }`}
                               >
-                                {st}
+                                {judgementLabel(st, row, tbl.columns)}
                               </Badge>
                             </td>
                           );
@@ -5009,7 +5012,7 @@ export default function CalibrationWizard() {
                                       : "border-border text-muted-foreground bg-muted"
                                 }`}
                               >
-                                {val !== undefined && val !== null && val !== "" ? String(val) : "-"}
+                                {judgementLabel(val, row, tbl.columns)}
                               </Badge>
                             ) : (
                               <span>{val !== undefined && val !== null && val !== "" ? String(val) : "-"}</span>
@@ -5061,7 +5064,7 @@ export default function CalibrationWizard() {
                                   : "border-border text-muted-foreground bg-muted"
                             }`}
                           >
-                            {st}
+                            {judgementLabel(st, row, tbl.columns)}
                           </Badge>
                         </td>
                       );
@@ -5686,7 +5689,7 @@ export default function CalibrationWizard() {
                                           "px-1.5 py-0.5 rounded text-[10px] font-bold uppercase",
                                           !pt.status ? "bg-muted text-muted-foreground" : pt.status.toUpperCase() === "PASS" ? "bg-emerald-500/10 text-emerald-600" : "bg-red-500/10 text-red-600"
                                         )}>
-                                          {pt.status || "Not measured"}
+                                          {pointStatusLabel(pt.status, !isBlankReading(pt.ascending_reading) || !isBlankReading(pt.descending_reading))}
                                         </span>
                                       </td>
                                     </tr>

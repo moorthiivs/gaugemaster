@@ -1,4 +1,4 @@
-import { isBlankReading } from "@/lib/verdictSummary";
+import { isBlankReading, pointStatusLabel } from "@/lib/verdictSummary";
 import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -1635,7 +1635,7 @@ export function CalibrationDataGrid({
                         </TableCell>
                       );
                     }
-                    if (colKey === "status") return <TableCell key="status" className="text-center">{pt.status ? <Badge variant={pt.status === "PASS" ? "default" : "destructive"} className="text-[10px] uppercase font-bold">{pt.status}</Badge> : <span className="text-xs text-muted-foreground">—</span>}</TableCell>;
+                    if (colKey === "status") return <TableCell key="status" className="text-center">{pt.status ? <Badge variant={pt.status === "PASS" ? "default" : "destructive"} className="text-[10px] uppercase font-bold">{pt.status}</Badge> : <span className="text-xs text-muted-foreground">{pointStatusLabel(pt.status, !isBlankReading(pt.ascending_reading))}</span>}</TableCell>;
                     if (colKey === "actions") return <TableCell key="actions" className="text-center border-l w-12"><Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-destructive hover:bg-destructive/10" onClick={() => removePoint(idx)} title="Delete row"><Trash2 className="w-4 h-4" /></Button></TableCell>;
 
                     const col = customColumns.find((c) => c.id === colKey);

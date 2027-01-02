@@ -1,3 +1,4 @@
+import { isBlankReading, pointStatusLabel } from "@/lib/verdictSummary";
 import { useState, useEffect, useMemo, useRef } from "react";
 import { useAuth } from "@/lib/auth";
 import { usePermissions } from "@/hooks/usePermissions";
@@ -1326,7 +1327,7 @@ export default function CalibrationApprovalList() {
                             </thead>
                             <tbody className="divide-y font-mono">
                               {points.map((pt: any, idx: number) => {
-                                const ptStatus = pt.status || "Not measured";
+                                const ptStatus = pointStatusLabel(pt.status, !isBlankReading(pt.ascending_reading) || !isBlankReading(pt.descending_reading));
                                 return (
                                   <tr key={idx} className="hover:bg-muted/20">
                                     <td className="px-3 py-2 font-semibold text-foreground">{pt.point_number || idx + 1}</td>

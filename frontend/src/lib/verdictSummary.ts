@@ -20,6 +20,13 @@ export const isBlankReading = (value: any): boolean =>
   (typeof value === "number" && Number.isNaN(value)) ||
   (typeof value === "string" && ["", "-"].includes(value.trim()));
 
+/**
+ * Text shown for a point's status. "Not measured" is only for points without a reading;
+ * a point that has a reading but could not be judged (no limits) stays "-".
+ */
+export const pointStatusLabel = (status: any, hasReading: boolean): string =>
+  !isBlankReading(status) ? String(status) : hasReading ? "-" : "Not measured";
+
 export function summarizeVerdict(statuses: any[]): VerdictSummary {
   const s: VerdictSummary = { verdict: null, total: statuses.length, pass: 0, fail: 0, conditional: 0, blank: 0 };
   for (const status of statuses) {
