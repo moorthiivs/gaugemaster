@@ -203,22 +203,6 @@ export class UsersService {
     await this.userRepository.remove(user);
   }
 
-  async findOrCreateByGoogleProfile(profile: { id: string; email: string; name: string }): Promise<User> {
-    let user = await this.userRepository.findOne({ where: { email: profile.email } });
-
-    if (!user) {
-      user = this.userRepository.create({
-        email: profile.email,
-        name: profile.name,
-        googleId: profile.id,
-        onboarded: false,
-      });
-      await this.userRepository.save(user);
-    }
-
-    return user;
-  }
-
   async updateCompany(companyId: string, userId: string) {
     const user = await this.userRepository.findOne({ where: { id: userId } });
     if (!user) {

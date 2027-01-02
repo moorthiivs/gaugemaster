@@ -10,7 +10,6 @@ import MainLayout from "./components/MainLayout";
 import { AuthProvider } from "@/lib/auth";
 import { ThemeProvider as NextThemeProvider } from "next-themes";
 import { ThemeProvider as CustomThemeProvider } from "@/lib/ThemeContext";
-import { GoogleOAuthProvider } from "@react-oauth/google";
 import PageLoadingFallback from "./components/PageLoadingFallback";
 
 // Lazy-loaded routes for code-splitting
@@ -44,96 +43,92 @@ const NotFound = lazy(() => import("./pages/NotFound"));
 
 export const queryClient = new QueryClient();
 
-const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID || "";
-
 const App = () => (
   <BrowserRouter basename={import.meta.env.BASE_URL}>
-    <GoogleOAuthProvider clientId={googleClientId}>
-      <QueryClientProvider client={queryClient}>
-        <AuthProvider>
-          <NextThemeProvider attribute="class" defaultTheme="system" enableSystem>
-            <CustomThemeProvider>
-              <TooltipProvider>
-                <Sonner />
-                <Suspense fallback={<PageLoadingFallback />}>
-                  <Routes>
-                    {/* Public pages (Guest-only for login and register) */}
-                    <Route path="/" element={<Landing />} />
-                    <Route
-                      path="/login"
-                      element={
-                        <PublicRoute>
-                          <Login />
-                        </PublicRoute>
-                      }
-                    />
-                    <Route
-                      path="/register"
-                      element={
-                        <PublicRoute>
-                          <Register />
-                        </PublicRoute>
-                      }
-                    />
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider>
+        <NextThemeProvider attribute="class" defaultTheme="system" enableSystem>
+          <CustomThemeProvider>
+            <TooltipProvider>
+              <Sonner />
+              <Suspense fallback={<PageLoadingFallback />}>
+                <Routes>
+                  {/* Public pages (Guest-only for login and register) */}
+                  <Route path="/" element={<Landing />} />
+                  <Route
+                    path="/login"
+                    element={
+                      <PublicRoute>
+                        <Login />
+                      </PublicRoute>
+                    }
+                  />
+                  <Route
+                    path="/register"
+                    element={
+                      <PublicRoute>
+                        <Register />
+                      </PublicRoute>
+                    }
+                  />
 
-                    {/* Onboarding */}
-                    <Route
-                      path="/onboarding"
-                      element={
-                        <ProtectedRoute>
-                          <OnboardingWizard />
-                        </ProtectedRoute>
-                      }
-                    />
+                  {/* Onboarding */}
+                  <Route
+                    path="/onboarding"
+                    element={
+                      <ProtectedRoute>
+                        <OnboardingWizard />
+                      </ProtectedRoute>
+                    }
+                  />
 
-                    {/* Protected app */}
-                    <Route
-                      element={
-                        <ProtectedRoute>
-                          <MainLayout>
-                            <Outlet />
-                          </MainLayout>
-                        </ProtectedRoute>
-                      }
-                    >
-                      <Route path="/dashboard" element={<Index />} />
-                      <Route path="/instruments" element={<ProtectedRoute module="instruments" action="view"><Instruments /></ProtectedRoute>} />
-                      <Route path="/instruments/new" element={<ProtectedRoute module="instruments" action="create"><InstrumentForm /></ProtectedRoute>} />
-                      <Route path="/instruments/:id/edit" element={<ProtectedRoute module="instruments" action="edit"><InstrumentForm /></ProtectedRoute>} />
-                      <Route path="/calibration-procedures" element={<ProtectedRoute module="calibration_procedures" action="view"><CalibrationProcedures /></ProtectedRoute>} />
-                      <Route path="/work-instructions" element={<ProtectedRoute module="work_instructions" action="view"><WorkInstructions /></ProtectedRoute>} />
-                      <Route path="/gauge-diagrams" element={<ProtectedRoute module="gauge_diagrams" action="view"><GaugeDiagrams /></ProtectedRoute>} />
-                      <Route path="/standards" element={<ProtectedRoute module="standards" action="view"><Standards /></ProtectedRoute>} />
-                      <Route path="/reports" element={<ProtectedRoute module="reports" action="view"><Reports /></ProtectedRoute>} />
-                      <Route path="/calibration/approval" element={<ProtectedRoute module="calibration_approvals" action="view"><CalibrationApprovalList /></ProtectedRoute>} />
-                      <Route path="/calibration/templates" element={<ProtectedRoute module="templates" action="view"><TemplateBuilder /></ProtectedRoute>} />
-                      <Route path="/calibration/templates/builder" element={<ProtectedRoute module={["templates", "template_builder"]} action="view"><TemplateBuilderForm /></ProtectedRoute>} />
-                      <Route path="/calibration/new" element={<ProtectedRoute module="calibrations" action={["create", "edit"]}><CalibrationWizard /></ProtectedRoute>} />
-                      <Route path="/calibration/new/:instrumentId" element={<ProtectedRoute module="calibrations" action="create"><CalibrationWizard /></ProtectedRoute>} />
-                      <Route path="/calibration/history/:id" element={<ProtectedRoute module="calibrations" action="view"><CalibrationHistory /></ProtectedRoute>} />
-                      <Route path="/calibration" element={<ProtectedRoute module="calibrations" action="view"><Calibration /></ProtectedRoute>} />
-                      <Route path="/calendar" element={<ProtectedRoute module="calibration_schedule" action="view"><CalendarPage /></ProtectedRoute>} />
-                      <Route path="/users" element={<ProtectedRoute module="users" action="view"><UserManagement /></ProtectedRoute>} />
-                      <Route path="/profile" element={<Profile />} />
-                      <Route path="/recovery" element={<ProtectedRoute module="recovery" action="view"><RecoveryCenter /></ProtectedRoute>} />
-                      <Route path="/settings" element={<ProtectedRoute module="settings" action="view"><Settings /></ProtectedRoute>} />
+                  {/* Protected app */}
+                  <Route
+                    element={
+                      <ProtectedRoute>
+                        <MainLayout>
+                          <Outlet />
+                        </MainLayout>
+                      </ProtectedRoute>
+                    }
+                  >
+                    <Route path="/dashboard" element={<Index />} />
+                    <Route path="/instruments" element={<ProtectedRoute module="instruments" action="view"><Instruments /></ProtectedRoute>} />
+                    <Route path="/instruments/new" element={<ProtectedRoute module="instruments" action="create"><InstrumentForm /></ProtectedRoute>} />
+                    <Route path="/instruments/:id/edit" element={<ProtectedRoute module="instruments" action="edit"><InstrumentForm /></ProtectedRoute>} />
+                    <Route path="/calibration-procedures" element={<ProtectedRoute module="calibration_procedures" action="view"><CalibrationProcedures /></ProtectedRoute>} />
+                    <Route path="/work-instructions" element={<ProtectedRoute module="work_instructions" action="view"><WorkInstructions /></ProtectedRoute>} />
+                    <Route path="/gauge-diagrams" element={<ProtectedRoute module="gauge_diagrams" action="view"><GaugeDiagrams /></ProtectedRoute>} />
+                    <Route path="/standards" element={<ProtectedRoute module="standards" action="view"><Standards /></ProtectedRoute>} />
+                    <Route path="/reports" element={<ProtectedRoute module="reports" action="view"><Reports /></ProtectedRoute>} />
+                    <Route path="/calibration/approval" element={<ProtectedRoute module="calibration_approvals" action="view"><CalibrationApprovalList /></ProtectedRoute>} />
+                    <Route path="/calibration/templates" element={<ProtectedRoute module="templates" action="view"><TemplateBuilder /></ProtectedRoute>} />
+                    <Route path="/calibration/templates/builder" element={<ProtectedRoute module={["templates", "template_builder"]} action="view"><TemplateBuilderForm /></ProtectedRoute>} />
+                    <Route path="/calibration/new" element={<ProtectedRoute module="calibrations" action={["create", "edit"]}><CalibrationWizard /></ProtectedRoute>} />
+                    <Route path="/calibration/new/:instrumentId" element={<ProtectedRoute module="calibrations" action="create"><CalibrationWizard /></ProtectedRoute>} />
+                    <Route path="/calibration/history/:id" element={<ProtectedRoute module="calibrations" action="view"><CalibrationHistory /></ProtectedRoute>} />
+                    <Route path="/calibration" element={<ProtectedRoute module="calibrations" action="view"><Calibration /></ProtectedRoute>} />
+                    <Route path="/calendar" element={<ProtectedRoute module="calibration_schedule" action="view"><CalendarPage /></ProtectedRoute>} />
+                    <Route path="/users" element={<ProtectedRoute module="users" action="view"><UserManagement /></ProtectedRoute>} />
+                    <Route path="/profile" element={<Profile />} />
+                    <Route path="/recovery" element={<ProtectedRoute module="recovery" action="view"><RecoveryCenter /></ProtectedRoute>} />
+                    <Route path="/settings" element={<ProtectedRoute module="settings" action="view"><Settings /></ProtectedRoute>} />
 
-                      {/* Super Admin Management Routes */}
-                      <Route path="/super-admin/companies" element={<SuperAdminRoute><CustomerCompanies /></SuperAdminRoute>} />
-                      <Route path="/super-admin/companies/:id" element={<SuperAdminRoute><CompanyDetail /></SuperAdminRoute>} />
-                      <Route path="/super-admin/audit-logs" element={<SuperAdminRoute><GlobalAuditLogs /></SuperAdminRoute>} />
-                    </Route>
+                    {/* Super Admin Management Routes */}
+                    <Route path="/super-admin/companies" element={<SuperAdminRoute><CustomerCompanies /></SuperAdminRoute>} />
+                    <Route path="/super-admin/companies/:id" element={<SuperAdminRoute><CompanyDetail /></SuperAdminRoute>} />
+                    <Route path="/super-admin/audit-logs" element={<SuperAdminRoute><GlobalAuditLogs /></SuperAdminRoute>} />
+                  </Route>
 
-                    {/* Catch-all */}
-                    <Route path="*" element={<NotFound />} />
-                  </Routes>
-                </Suspense>
-              </TooltipProvider>
-            </CustomThemeProvider>
-          </NextThemeProvider>
-        </AuthProvider>
-      </QueryClientProvider>
-    </GoogleOAuthProvider>
+                  {/* Catch-all */}
+                  <Route path="*" element={<NotFound />} />
+                </Routes>
+              </Suspense>
+            </TooltipProvider>
+          </CustomThemeProvider>
+        </NextThemeProvider>
+      </AuthProvider>
+    </QueryClientProvider>
   </BrowserRouter>
 );
 

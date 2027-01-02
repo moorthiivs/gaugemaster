@@ -5,7 +5,6 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuthService } from './auth.service';
 import { AuthController } from './auth.controller';
 import { JwtStrategy } from './jwt.strategy';
-import { GoogleStrategy } from './google.strategy';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { UsersModule } from '../users/users.module';
 import { Company } from '../company/entities/company.entity';
@@ -30,7 +29,7 @@ import { PermissionsGuard } from './permissions.guard';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, JwtStrategy, GoogleStrategy, PermissionsGuard],
-  exports: [AuthService, JwtStrategy, GoogleStrategy, PermissionsGuard, PassportModule, JwtModule, TypeOrmModule],
+  providers: [AuthService, JwtStrategy, PermissionsGuard],
+  exports: [AuthService, JwtStrategy, PermissionsGuard, PassportModule, JwtModule, TypeOrmModule],
 })
 export class AuthModule {}

@@ -37,7 +37,6 @@ export type AuthContextType = {
   isNewCustomer: boolean;
   inspectedCompany: { id: string; name: string } | null;
   setInspectedCompany: (company: { id: string; name: string } | null) => void;
-  signInWithGoogleToken: (token: string) => Promise<void>;
   signInWithPassword: (email: string, password: string) => Promise<void>;
   register: (name: string, email: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
@@ -410,33 +409,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setIsNewCustomer,
       setUser,
       validateSession,
-
-      signInWithGoogleToken: async (idToken: string) => {
-        try {
-          const response = await axios.post(`${API_URL}/auth/google/token`, { token: idToken });
-          const { accessToken, refreshToken, user: authUser } = response.data;
-
-          const userObj: User = {
-            id: authUser.sub || authUser.id,
-            name: authUser.name,
-            email: authUser.email,
-            role: authUser.role || "Admin",
-            userRole: authUser.userRole,
-            avatarUrl: `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(authUser.name)}`,
-            provider: "google",
-            isNewCustomer: !authUser.onboarded,
-            companyId: authUser.companyId,
-            isSuperAdmin: authUser.isSuperAdmin || false,
-            companyAccess: authUser.companyAccess || null,
-            signature: authUser.signature || undefined,
-          };
-
-          await signIn(userObj, accessToken, refreshToken);
-        } catch (error: any) {
-          console.error("Google login failed", error);
-          throw new Error("Google login failed");
-        }
-      },
 
       signInWithPassword: async (email: string, password: string) => {
         try {

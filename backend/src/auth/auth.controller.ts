@@ -35,13 +35,6 @@ export class AuthController {
     return this.authService.register(createUserDto);
   }
 
-  @Post('google/token')
-  @ApiOperation({ summary: 'Login with Google OAuth token' })
-  @ApiResponse({ status: 200, description: 'Returns JWT tokens and user info' })
-  async googleTokenLogin(@Body('token') token: string) {
-    return this.authService.loginWithGoogleToken(token);
-  }
-
   @Post('refresh')
   @ApiOperation({ summary: 'Refresh access and refresh tokens' })
   @ApiResponse({ status: 200, description: 'Returns refreshed JWT access and refresh tokens' })

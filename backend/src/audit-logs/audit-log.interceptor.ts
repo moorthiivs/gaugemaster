@@ -19,7 +19,7 @@ export class AuditLogInterceptor implements NestInterceptor {
 
     // Determine if this request should be audited
     const isMutation = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
-    const isAuthLogin = url.includes('/api/auth/login') || url.includes('/api/auth/google/token');
+    const isAuthLogin = url.includes('/api/auth/login');
     const isAuthLogout = url.includes('/api/auth/logout');
     const isSpecialDownload = 
       url.includes('/certificate/download') || 
@@ -59,7 +59,7 @@ export class AuditLogInterceptor implements NestInterceptor {
 
       // Extract client user context (support login response or jwt user)
       let currentUser = user;
-      const isAuthLogin = url.includes('/api/auth/login') || url.includes('/api/auth/google/token');
+      const isAuthLogin = url.includes('/api/auth/login');
       if (isAuthLogin && response && response.user) {
         currentUser = response.user;
       }
@@ -186,13 +186,6 @@ export class AuditLogInterceptor implements NestInterceptor {
         description: isSuccess
           ? `User logged in successfully (${body?.email || 'credentials'})`
           : `Failed login attempt for email: ${body?.email || 'unknown'}`,
-      };
-    }
-    if (url.includes('/api/auth/google/token')) {
-      return {
-        action: 'LOGIN',
-        resourceType: 'Authentication',
-        description: isSuccess ? 'User authenticated via Google SSO' : 'Failed Google SSO login attempt',
       };
     }
     if (url.includes('/api/auth/logout')) {

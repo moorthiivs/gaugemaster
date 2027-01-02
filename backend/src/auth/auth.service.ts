@@ -1,7 +1,6 @@
 // src/auth/auth.service.ts
 import { Injectable, NotFoundException, UnauthorizedException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
-import { OAuth2Client } from 'google-auth-library';
 import { ConfigService } from '@nestjs/config';
 import { UsersService } from '../users/users.service';
 import { LoginDto } from '../dto/login.dto';
@@ -14,9 +13,6 @@ import { Role } from '../roles/role.entity';
 
 @Injectable()
 export class AuthService {
-  private oauthClient: OAuth2Client | null = null;
-  private readonly googleEnabled: boolean;
-
   constructor(
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
@@ -26,21 +22,13 @@ export class AuthService {
     @InjectRepository(Role)
     private readonly roleRepository: Repository<Role>,
   ) {
-    const clientId = this.configService.get('GOOGLE_CLIENT_ID');
-    this.googleEnabled = !!clientId;
-    if (this.googleEnabled) {
-      this.oauthClient = new OAuth2Client(clientId);
-    }
   }
 
   /** Returns which auth features are enabled for this deployment */
   getAuthConfig() {
-    const clientId = this.configService.get<string>('GOOGLE_CLIENT_ID');
     const regConfig = this.configService.get<string>('ENABLE_REGISTRATION');
     const registrationEnabled = regConfig !== 'false' && process.env.ENABLE_REGISTRATION !== 'false';
     return {
-      googleEnabled: this.googleEnabled,
-      googleClientId: clientId || null,
       passwordEnabled: true,
       registrationEnabled,
     };
@@ -192,86 +180,6 @@ export class AuthService {
       } : null,
     };
     return this.generateTokens(payload);
-  }
-
-  async loginWithGoogleToken(token: string) {
-    if (!this.googleEnabled || !this.oauthClient) {
-      throw new BadRequestException('Google authentication is not configured for this deployment');
-    }
-
-    let googleId: string | undefined;
-    let email: string | undefined;
-    let name: string | undefined;
-
-    // 1. Try ID token verification first (if an ID token was passed)
-    try {
-      const ticket = await this.oauthClient.verifyIdToken({
-        idToken: token,
-        audience: this.configService.get('GOOGLE_CLIENT_ID'),
-      });
-      const payload = ticket.getPayload();
-      googleId = payload?.sub;
-      email = payload?.email;
-      name = payload?.name;
-    } catch {
-      // 2. If ID token verification fails, verify as OAuth2 access token via Google userinfo
-      try {
-        const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-
-        if (userInfoRes.ok) {
-          const data: any = await userInfoRes.json();
-          googleId = data.sub || data.id;
-          email = data.email;
-          name = data.name || (data.email ? data.email.split('@')[0] : 'User');
-        } else {
-          const errText = await userInfoRes.text();
-          console.error('[AuthService] Google userinfo fetch failed:', userInfoRes.status, errText);
-        }
-      } catch (fetchErr) {
-        console.error('[AuthService] Failed to fetch Google userinfo with access token:', fetchErr);
-      }
-    }
-
-    if (!googleId || !email || !name) {
-      throw new UnauthorizedException('Invalid Google token');
-    }
-
-    const user = await this.usersService.findOrCreateByGoogleProfile({ id: googleId, email, name });
-
-    // Check company access for Google login too
-    if (user.companyId && !user.isSuperAdmin) {
-      const company = await this.companyRepository.findOne({ where: { id: user.companyId } });
-      if (company) {
-        if (company.accessStatus === 'disabled') {
-          throw new ForbiddenException('Your company access has been disabled. Contact administrator.');
-        }
-        if (company.accessStatus === 'time_limited') {
-          const now = new Date();
-          if (company.accessStartDate && now < company.accessStartDate) {
-            throw new ForbiddenException('Your company access has not started yet. Contact administrator.');
-          }
-          if (company.accessExpiryDate && now > company.accessExpiryDate) {
-            throw new ForbiddenException('Your company access has expired. Contact administrator.');
-          }
-        }
-      }
-    }
-
-    const roleName = user.role?.name || user.roleId || (user.isSuperAdmin ? 'SuperAdmin' : 'Admin');
-    const jwtPayload = {
-      sub: user.id,
-      id: user.id,
-      email: user.email,
-      name: user.name,
-      role: roleName,
-      userRole: user.role,
-      onboarded: user.onboarded,
-      companyId: user.companyId,
-      isSuperAdmin: user.isSuperAdmin || false,
-    };
-    return this.generateTokens(jwtPayload);
   }
 
   /**

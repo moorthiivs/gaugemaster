@@ -111,8 +111,7 @@ httpClient.interceptors.response.use(
     if (
       requestUrl.includes("/auth/login") ||
       requestUrl.includes("/auth/register") ||
-      requestUrl.includes("/auth/refresh") ||
-      requestUrl.includes("/auth/google")
+      requestUrl.includes("/auth/refresh")
     ) {
       return Promise.reject(error);
     }
